@@ -3,9 +3,11 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { basename, dirname, resolve as resolvePath, sep } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { transform } from 'lightningcss'
 import { defineConfig, type UserConfig } from 'tsdown'
+import { bundleInputPaths, bundleInputsLine } from './scripts/bundle-inputs.mjs'
 
 const PLATFORM_MODULES = [
   'react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis',
@@ -29,6 +31,10 @@ const CSS_VIRTUAL_SUFFIX = '.mjs'
 const PLUGIN_ID: string = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
 ).name
+// Module ids and CSS-module hashes use paths relative to the repository, so
+// the bundle is the same wherever it is built and carries no local path.
+const ROOT = dirname(fileURLToPath(import.meta.url))
+const repoPath = (path: string): string => relative(ROOT, path).split(sep).join('/')
 
 const config: UserConfig = {
   name: `${PLUGIN_ID}/client`,
@@ -62,15 +68,16 @@ const config: UserConfig = {
     resolveId(source: string, importer: string | undefined) {
       if (!source.endsWith('.module.css')) return null
       const abs = importer !== undefined ? sourceAssetPath(source, importer) : source
-      return CSS_VIRTUAL_PREFIX + abs + CSS_VIRTUAL_SUFFIX
+      return CSS_VIRTUAL_PREFIX + (isAbsolute(abs) ? repoPath(abs) : abs) + CSS_VIRTUAL_SUFFIX
     },
     async load(virtualId: string) {
       if (!virtualId.startsWith(CSS_VIRTUAL_PREFIX)) return null
-      const fileId = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
+      const cssPath = virtualId.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length)
+      const fileId = resolvePath(ROOT, cssPath)
       this.addWatchFile(fileId)
       const source = readFileSync(fileId)
       const { code, exports: cssExports } = transform({
-        filename: fileId,
+        filename: cssPath,
         code: source,
         cssModules: { pattern: '[hash]_[local]' },
         minify: true,
@@ -90,6 +97,16 @@ const config: UserConfig = {
         '}',
         `export default ${JSON.stringify(classMap)};`,
       ].join('\n')
+    },
+  }, {
+    name: 'dsh-bundle-inputs',
+    generateBundle(_options, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk') continue
+        const paths = bundleInputPaths(ROOT, chunk.moduleIds, (id: string) =>
+          id.startsWith(CSS_VIRTUAL_PREFIX) ? id.slice(CSS_VIRTUAL_PREFIX.length, -CSS_VIRTUAL_SUFFIX.length) : id)
+        chunk.code += `\n${bundleInputsLine(ROOT, [...paths, 'tsdown.config.ts'])}\n`
+      }
     },
   }],
   outputOptions: {
