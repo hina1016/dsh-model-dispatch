@@ -2,16 +2,40 @@ import { describe, expect, it, vi } from 'vitest'
 import { installSubagentRouting } from '../src/subagent-routing.ts'
 import { START_PARENT_SEAM } from '../src/host-seams.ts'
 import { modelRouteResolver } from '../src/model-route.ts'
+import { RouteBlocked } from '../src/route-enforcer.ts'
 import { authorityFor, hostServices } from './route-fixture.ts'
 import type { Config, ModelSelectionConfig } from '../src/shared.ts'
 const invalid = { provider: 'invalid', model: 'flash', reasoningEffort: 'high' }
 const valid = { provider: 'glm', model: 'flash', reasoningEffort: 'high' }
 const parent = { id: 's1', options: valid, session: { header: { origin: 'user' } } }
-function setup(override: ModelSelectionConfig | undefined = valid, config: Config = {}) {
+function setup(override?: ModelSelectionConfig, config?: Config) {
   const start = vi.fn(async (..._args: unknown[]) => 'started')
   const startContinuable = vi.fn(async (..._args: unknown[]) => 'continuable')
   const startActivation = vi.fn(async (..._args: unknown[]) => 'activation')
   const runtime = { start, startContinuable, startActivation, getProvider: () => ({ prepareContinuable() {} }) }
+  return { ...install(runtime, override, config), runtime, start, startContinuable, startActivation }
+}
+/** A host that offers every start entry the plugin looks for and records the ones it wraps. */
+function anyEntryHost() {
+  const native = new Map<string, ReturnType<typeof vi.fn>>()
+  const wrapped = new Set<string>()
+  const runtime = new Proxy<Record<string, unknown>>({ getProvider: () => ({ prepareContinuable() {} }) }, {
+    get(target, key) {
+      if (typeof key !== 'string' || key === 'then' || key in target) return Reflect.get(target, key)
+      if (!native.has(key)) native.set(key, vi.fn(async () => key))
+      return native.get(key)
+    },
+    set(target, key, value) { if (typeof key === 'string') wrapped.add(key); return Reflect.set(target, key, value) },
+  })
+  return { runtime, native, wrapped, entries: runtime as Record<string, (...args: unknown[]) => Promise<unknown>> }
+}
+/** Start arguments whose parent agent cannot be read, in every shape a start entry has taken. */
+const UNREADABLE: unknown[][] = [
+  [], [undefined], [null], [{}], [{ provider: 'standard' }], [{ provider: 'standard', task: { owner: parent } }],
+  [{ provider: 'standard', request: null }], [{ provider: 'standard', request: {} }], [{ provider: 'standard', parent: { id: 1 } }],
+  ['standard'], ['standard', null], ['standard', {}], ['standard', { parent: null }],
+]
+function install(runtime: object, override: ModelSelectionConfig | undefined = valid, config: Config = {}) {
   const resolveCallConfig = vi.fn(async (next: ModelSelectionConfig) => {
     if (next.provider !== valid.provider || next.model !== valid.model) throw new Error('no configured model')
     if (next.reasoningEffort === 'wrong') throw new Error('unsupported reasoning effort')
@@ -24,7 +48,7 @@ function setup(override: ModelSelectionConfig | undefined = valid, config: Confi
     effect(install: () => () => void) { dispose = install() } }
   const authority = authorityFor(scope, () => config, id => id === parent.id ? override : undefined, modelRouteResolver(scope as never))
   installSubagentRouting(scope as never, authority)
-  return { authority, runtime, start, startContinuable, startActivation, resolveCallConfig, dispose: () => dispose() }
+  return { authority, resolveCallConfig, dispose: () => dispose() }
 }
 describe('user authority at every native startup entry', () => {
   it('rejects an invalid user route even when a valid machine route is supplied', async () => {
@@ -88,17 +112,20 @@ describe('start request shapes across hosts', () => {
     expect(h.startActivation).toHaveBeenCalledExactlyOnceWith({ ...spec, request: { ...spec.request, agentOptions: valid } })
     expect(h.startActivation.mock.calls[0]?.[0]).not.toHaveProperty('agentOptions')
   })
-  it('pauses dispatch and names the seam when a start request carries no parent, then recovers on a readable one', async () => {
-    const h = setup(); const paused = /Subagent dispatch is paused.*subagents start request\.parent/
-    await expect(h.runtime.startActivation({ provider: 'standard', task: { owner: parent } })).rejects.toThrow(paused)
-    await expect(h.runtime.startContinuable({ provider: 'standard', request: {} })).rejects.toThrow(paused)
-    await expect((h.runtime.start as (...args: unknown[]) => Promise<unknown>)('standard', undefined)).rejects.toThrow(paused)
-    expect(h.startActivation).not.toHaveBeenCalled(); expect(h.startContinuable).not.toHaveBeenCalled(); expect(h.start).not.toHaveBeenCalled()
+  it('pauses every wrapped entry on a start request without a readable parent, then recovers on a readable one', async () => {
+    const host = anyEntryHost(); const h = install(host.runtime)
+    expect([...host.wrapped]).toEqual(expect.arrayContaining(['start', 'startActivation', 'startContinuable']))
+    for (const key of host.wrapped) for (const args of UNREADABLE) {
+      const outcome = await Promise.resolve().then(() => host.entries[key]!(...args)).then(() => 'started', (error: unknown) => error)
+      expect(outcome, `${key}(${JSON.stringify(args)})`).toBeInstanceOf(RouteBlocked)
+      expect((outcome as Error).message).toContain(START_PARENT_SEAM)
+    }
+    for (const key of host.wrapped) expect(host.native.get(key), key).not.toHaveBeenCalled()
     expect((await h.authority.status('s1')).seams).toEqual([{ capability: 'model-lock', missing: [START_PARENT_SEAM], mismatched: [] }])
-    await expect(h.runtime.startActivation({ provider: 'standard', parent })).resolves.toBe('activation')
+    await expect(host.entries.startActivation!({ provider: 'standard', parent })).resolves.toBe('startActivation')
     expect((await h.authority.status('s1')).seams).toBeUndefined()
-    await expect(h.runtime.startContinuable({ provider: 'standard', request: { parent } })).resolves.toBe('continuable')
-    await expect(h.runtime.start('standard', { parent })).resolves.toBe('started')
+    await expect(host.entries.startContinuable!({ provider: 'standard', request: { parent } })).resolves.toBe('startContinuable')
+    await expect(host.entries.start!('standard', { parent })).resolves.toBe('start')
   })
 })
 describe('subagents service as a host seam', () => {
