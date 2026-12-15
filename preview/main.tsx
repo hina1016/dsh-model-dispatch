@@ -3,10 +3,11 @@
  * so favorites, recents, effort chips, and migration can be exercised without DSH.
  * Storage belongs to this origin, so it never touches the real GUI's shortcuts.
  */
-import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useLayoutEffect, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ModelSelectionConfig } from '../src/shared.ts'
 import { ModelPicker, type MenuOptionControls, type ModelCatalog, type ModelCatalogAccess } from '../src/client/ModelPicker.tsx'
+import { TeamworkSwitch } from '../src/client/TeamworkSwitch.tsx'
 import { modelPreferences } from '../src/client/model-preferences.ts'
 import { en, zh, type LocaleKey } from '../src/client/locales.ts'
 
@@ -62,34 +63,26 @@ function runScenario(apply: () => void): void { apply(); location.reload() }
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const describe = (value: ModelSelectionConfig | undefined): string => value === undefined ? '未设置' : `${value.provider} / ${value.model}${value.reasoningEffort ? ` · ${value.reasoningEffort}` : ' · 提供方默认'}`
 
-// Stand-ins for a native menu option: a summary row that opens its pane, and the pane's own controls.
-// The words are the host's Agent teamwork strings (dsh-client-ui-agent-team), in the preview's language.
-const TEAM_WORDS = {
-  zh: { title: '智能体团队协作', on: '开启', off: '关闭', label: '开启智能体团队协作' },
-  en: { title: 'Agent teamwork', on: 'On', off: 'Off', label: 'Enable agent teamwork' },
+const TEAM_WORDS: Record<'zh' | 'en', Record<string, string>> = {
+  zh: { 'command.title': '智能体团队协作', 'mode.description': '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。' },
+  en: { 'command.title': 'Agent teamwork', 'mode.description': 'Coordinate tasks across agents with a shared task board. This can increase token usage.' },
 }
-let teamEnabled = false
-function NativeOptionsPreview({ reportPresence, openPane, lang }: Pick<MenuOptionControls, 'reportPresence' | 'openPane'> & { lang: 'zh' | 'en' }) {
-  const words = TEAM_WORDS[lang]
-  useEffect(() => { reportPresence(true) }, [reportPresence])
-  return <button type="button" role="menuitem" data-model-menu-pane="agent-team" onClick={() => openPane({ key: 'agent-team', title: words.title })}
-    style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 16, minHeight: 34, padding: '0 8px', border: 0, borderRadius: 8, background: 'none', cursor: 'pointer' }}>
-    <span>{words.title}</span><span style={{ color: '#888' }}>{teamEnabled ? words.on : words.off} ›</span>
-  </button>
-}
-function NativePanePreview({ lang }: { lang: 'zh' | 'en' }) {
-  const words = TEAM_WORDS[lang]
-  const [enabled, setEnabled] = useState(teamEnabled)
-  return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, minHeight: 34, padding: '0 8px', borderRadius: 8 }}>
-    <span>{words.label}</span>
-    <button type="button" role="switch" autoFocus aria-checked={enabled} aria-label={words.label} onClick={() => { teamEnabled = !enabled; setEnabled(teamEnabled) }} style={{ width: 36, height: 22, padding: 2, border: 0, borderRadius: 999, background: enabled ? '#5269dc' : '#dedee3', cursor: 'pointer' }}>
-      <span style={{ display: 'block', width: 18, height: 18, borderRadius: '50%', background: '#fff', transform: enabled ? 'translateX(14px)' : 'none' }} />
-    </button>
-  </div>
+function NativeOptionsPreview({ reportPresence, locked, lang, enabled, setEnabled }: Pick<MenuOptionControls, 'reportPresence' | 'locked'> & {
+  lang: 'zh' | 'en'; enabled: boolean; setEnabled: (enabled: boolean) => void
+}) {
+  useLayoutEffect(() => { reportPresence(true, 'inline') }, [reportPresence])
+  return <TeamworkSwitch
+    enabled={enabled} locked={locked} confirmDisable={false}
+    team={key => TEAM_WORDS[lang][key] ?? key}
+    t={key => (lang === 'zh' ? zh : en)[key]}
+    selectTeamMode={async next => { await delay(250); setEnabled(next); return null }}
+    requestDisableConfirmation={() => {}}
+  />
 }
 
 function App() {
   const [lang, setLang] = useState<'zh' | 'en'>('zh')
+  const [teamEnabled, setTeamEnabled] = useState(false)
   const t = (key: LocaleKey): string => (lang === 'zh' ? zh : en)[key]
   const [main, setMain] = useState<ModelSelectionConfig | undefined>({ provider: 'factory-a', model: 'claude-opus-5', reasoningEffort: 'high' })
   const [subagent, setSubagent] = useState<ModelSelectionConfig | undefined>()
@@ -140,7 +133,7 @@ function App() {
           <span style={{ flex: 1 }} />
           {/* Mirrors SessionModelControls: one bar, main then subagent, 10px apart. */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <ModelPicker compact sessionId={PREVIEW_SESSION} access={access} value={main} onChange={save(setMain)} t={t} placement="top" roleLabel={t('chatMainRole')} sourceLabel={t('sessionSource')} scopeHint={t('mainScope')} renderOptions={controls => <NativeOptionsPreview reportPresence={controls.reportPresence} openPane={controls.openPane} lang={lang} />} renderPane={key => key === 'agent-team' ? <NativePanePreview lang={lang} /> : null} />
+            <ModelPicker compact sessionId={PREVIEW_SESSION} access={access} value={main} onChange={save(setMain)} t={t} placement="top" roleLabel={t('chatMainRole')} sourceLabel={t('sessionSource')} scopeHint={t('mainScope')} renderOptions={controls => <NativeOptionsPreview {...controls} lang={lang} enabled={teamEnabled} setEnabled={setTeamEnabled} />} />
             <span style={{ display: 'inline-flex', alignItems: 'center' }}>
               <ModelPicker compact sessionId={PREVIEW_SESSION} access={access} value={subagent ?? settingsDefault ?? main} onChange={save(setSubagent)} t={t} placement="top" roleLabel={t('chatSubagentRole')} sourceLabel={t(subagent ? 'sessionSource' : settingsDefault ? 'defaultSource' : 'followingMain')} scopeHint={t('subagentScope')} />
               <span style={{ color: '#38845a', fontSize: 13, lineHeight: '20px', padding: '0 4px' }}>✓</span>

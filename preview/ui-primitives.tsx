@@ -37,5 +37,14 @@ export const Button = ({ variant: _variant, size: _size, icon, children, ...rest
   <button type="button" {...rest}>{icon}{children}</button>
 )
 
+export const Switch = ({ checked, onChange, label, disabled, describedBy, title, className }: {
+  checked: boolean; onChange: (next: boolean) => void; label: string; disabled?: boolean; describedBy?: string; title?: string; className?: string
+}) => (
+  <button type="button" role="switch" aria-checked={checked} aria-label={label} aria-describedby={describedBy} title={title} className={className} disabled={disabled}
+    onClick={() => onChange(!checked)} style={{ width: 36, height: 20, padding: 2, border: 0, borderRadius: 999, background: checked ? '#0f1115' : '#dedee3', cursor: disabled ? 'default' : 'pointer' }}>
+    <span style={{ display: 'block', width: 16, height: 16, borderRadius: '50%', background: '#fff', transform: checked ? 'translateX(16px)' : 'none' }} />
+  </button>
+)
+
 /** The markdown source as plain text; labels and the other rendering options have nothing to act on. */
 export const MarkdownText = ({ text }: { text: string; [option: string]: unknown }) => <div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>

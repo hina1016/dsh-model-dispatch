@@ -29,14 +29,14 @@ Each choice includes a reasoning effort. Every model configured in DSH is availa
 
 **Use 1.4.0 with DSH 0.3.** If you're on DSH 0.2.x, stay on [1.3.2](https://github.com/hina1016/dsh-model-dispatch/releases/tag/v1.3.2). The upgrade keeps model locks and session settings. No local build is required.
 
-1. Wait for running DSH tasks to finish.
-2. Run the install command, replacing `desktop` with the profile you use:
+1. Wait for running tasks to finish, then fully quit DSH.
+2. For the inline switch, use the command under “补充更新” in the [1.4.0 release notes](https://github.com/hina1016/dsh-model-dispatch/releases/tag/v1.4.0). The following command installs the original build with the switch on a detail page. Replace `desktop` with the profile you use.
 
    ```bash
    dsh plugin --profile desktop add github:hina1016/dsh-model-dispatch#v1.4.0
    ```
 
-3. **Fully quit DSH and open it again.** Refreshing the page is not enough: that reloads only the interface, and the host part that enforces the model lock needs a restart.
+3. **Reopen DSH.** A full restart loads both the interface and the host plugin that enforces model locks.
 
 ## Usage
 
@@ -56,9 +56,13 @@ The chat input shows a **Main** chip and a **Subagent** chip, each naming its cu
 
 1. Search, or pick a model from favorites, recently used, or a provider group.
 2. The menu stays open, so you can adjust the reasoning effort at the bottom.
-3. Click **Apply** to save. Cancel, Escape, or a click outside the menu saves nothing.
+3. Click **Apply Model** or **Apply** to save the model and reasoning effort. Cancel, Escape, or a click outside the menu discards pending model changes.
 
-The **Main** menu keeps DSH's native **Agent teamwork** entry, which reads **On** or **Off**, between the model list and the **Cancel / Apply** editor. It opens the teamwork detail page; Back or Escape returns to the model list. Teamwork is a separate session setting. Click **Apply** to save model changes. Turning teamwork off once the conversation has started makes DSH close the menu before it asks you to confirm, so a model change you have not applied yet has to be picked again.
+The **Agent teamwork** switch sits just below the model list in the **Main** menu. DSH saves the change immediately for this session. Click **Done** to close the menu. If you also change the model or reasoning effort, **Cancel** and **Apply Model** affect only those choices. Teamwork keeps its new setting.
+
+Once the conversation has started, DSH closes the menu and asks for confirmation before turning teamwork off. Reopen the menu to resume your draft, provided the session's saved model and effort are still the same.
+
+You can still delegate to subagents and exchange messages when teamwork is off. Turn it back on to see existing shared tasks and their progress.
 
 What each chip affects:
 
@@ -135,7 +139,7 @@ dsh plugin --profile desktop add github:hina1016/dsh-model-dispatch#v1.3.2
 
 | Version | Main changes |
 |---|---|
-| 1.4.0 | Adapts to DSH 0.3.0: stops using the DSH 0.2.x interfaces; a subagent's own session can change that subagent's model; Agent teamwork becomes an entry in the menu, with its switch on the entry's detail page; the model menu shows one line per model and adds a second line only when names are ambiguous; the session panel shows each subagent's locked model. [Notes](docs/releases/1.4.0-dsh-0.3.0-seams.md) |
+| 1.4.0 | Supports DSH 0.3, per-subagent model changes and locked models in the session panel. Only ambiguous model names need a second line. The December 15 update brings the teamwork switch back to the Main menu and separates immediate saves from Apply Model. [Notes](docs/releases/1.4.0-dsh-0.3.0-seams.md) |
 | 1.3.2 | Restores DSH's native Agent teamwork switch inside the plugin's model menu. For DSH 0.2.x only. [Notes](docs/releases/1.3.2-native-model-options.md) |
 | 1.3.1 | Fixes subagents failing to start on DSH 0.2.2-rc.3, and the session-header subagent catalog opening invisibly on DSH 0.2.2. [Notes](docs/releases/1.3.1-dsh-0.2.2-fixes.md) |
 | 1.3.0 | No DSH version gate; when DSH lacks an interface, only the affected function is switched off, with the reason shown; adapts to DSH 0.2.2; favorites keep the reasoning effort. [Notes](docs/releases/1.3.0-host-seams.md) |

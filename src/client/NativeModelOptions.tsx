@@ -1,13 +1,15 @@
 /** Render native model options and their detail panes without taking ownership of their declared slots. */
 import { Component, createElement, useLayoutEffect, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
-import type { OwnerOf, StoredEntry } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { OwnerOf, PropsRuntime, StoredEntry, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { LocaleKey } from './locales.ts'
 import type { MenuControls, MenuOptionControls, MenuPaneRef } from './ModelPicker.tsx'
+import { TeamworkSwitch } from './TeamworkSwitch.tsx'
 import css from './ModelPicker.module.css'
 
 const OPTIONS = 'conversation.input.model.options'
 const PANES = 'conversation.input.model.pane'
+const TEAM = 'agent-team'
 type NativeSlot = typeof OPTIONS | typeof PANES
 /** The dictionary namespace the client entry registers this plugin's copy under. */
 const OWN_LOCALE = 'model-switch'
@@ -19,7 +21,7 @@ type Assignable<To, From extends To> = From
 type HostControls = OwnerOf<typeof PANES>
 type HostOptionControls = OwnerOf<typeof OPTIONS>
 type HostPaneRef = Parameters<HostOptionControls['openPane']>[0]
-type OptionControls = Omit<MenuOptionControls, 'reportPresence'>
+type OptionControls = Omit<MenuOptionControls, 'reportPresence' | 'dismissForConfirmation'>
 /**
  * The owner props both slots declare, checked both ways against the ones the
  * plugin's menu passes: a change on either side fails the typecheck here
@@ -41,7 +43,7 @@ export interface NativeModelOptionsHost {
   options: () => readonly StoredEntry[]
   panes: () => readonly StoredEntry[]
   subscribe: (listener: () => void) => () => void
-  translate: (namespace: string) => (key: string) => string
+  translate: (namespace: string) => Translate
 }
 export type NativeModelOptionsOwner = MenuOptionControls
 
@@ -59,7 +61,7 @@ export function missingSlotReads(slots: NativeSlotsFace): string[] {
  * entries each slot renders instead of replacing native components or their
  * services.
  */
-export function nativeModelOptionsHost(slots: NativeSlotsFace, translate: (namespace: string) => (key: string) => string): NativeModelOptionsHost | undefined {
+export function nativeModelOptionsHost(slots: NativeSlotsFace, translate: NativeModelOptionsHost['translate']): NativeModelOptionsHost | undefined {
   if (missingSlotReads(slots).length > 0) return undefined
   const { entriesOfSlot, getVersion, subscribe } = slots as Required<NativeSlotsFace>
   // A fresh list per read, so keep one per registry version for useSyncExternalStore.
@@ -147,16 +149,86 @@ function NativeEntry({ host, entry, sessionId, standard, controls }: { host: Nat
   })
 }
 
-export function NativeModelOptions({ host, sessionId, standard, reportPresence, ...controls }: { host: NativeModelOptionsHost; sessionId: string; standard: Record<string, unknown> } & NativeModelOptionsOwner): ReactNode {
+type TeamSession = Pick<PropsRuntime<typeof OPTIONS>, 'useSession' | 'useSessions' | 'sessionId'> & {
+  useProjection: {
+    (key: 'agentTeam'): { enabled: boolean } | undefined
+    (key: 'modelSelection'): { lastUsed: unknown } | undefined
+  }
+}
+
+function hasTeamSession(standard: Record<string, unknown>): standard is Record<string, unknown> & TeamSession {
+  return typeof standard.sessionId === 'string' && typeof standard.useSession === 'function'
+    && typeof standard.useSessions === 'function' && typeof standard.useProjection === 'function'
+}
+
+function TeamOptions({ host, pane, session, locked, dismiss, render }: {
+  host: NativeModelOptionsHost
+  pane: StoredEntry
+  session: TeamSession
+  locked: boolean
+  dismiss: () => void
+  render: (toggle?: ReactNode) => ReactNode
+}): ReactNode {
+  const { sessionId, useSession, useSessions, useProjection } = session
+  const addressedChild = useSession(snapshot => snapshot.subagent !== null)
+  const listedChild = useSessions(state => state.byId[sessionId]?.origin === 'subagent')
+  const mode = useProjection('agentTeam')
+  const selection = useProjection('modelSelection')
+  const available = !addressedChild && !listedChild && mode !== undefined
+  const actions = useMemo(() => available ? injected(pane, sessionId) : undefined, [available, pane, sessionId])
+  if (!available) return render(null)
+  const { selectTeamMode, requestDisableConfirmation } = actions ?? {}
+  if (typeof mode.enabled !== 'boolean' || typeof selectTeamMode !== 'function' || typeof requestDisableConfirmation !== 'function') return render()
+  return render(<TeamworkSwitch
+    enabled={mode.enabled}
+    locked={locked || selection === undefined}
+    confirmDisable={selection?.lastUsed !== null}
+    selectTeamMode={enabled => selectTeamMode(enabled)}
+    requestDisableConfirmation={() => { dismiss(); requestDisableConfirmation() }}
+    team={host.translate(TEAM)}
+    t={host.translate(OWN_LOCALE)}
+  />)
+}
+
+function OptionList({ rows, teamIndex, toggle, reportPresence, label }: {
+  rows: ReactNode[]
+  teamIndex: number
+  toggle?: ReactNode
+  reportPresence: MenuOptionControls['reportPresence']
+  label: string
+}): ReactNode {
+  const inline = toggle != null
+  const present = rows.length > (toggle === null ? 1 : 0)
+  useLayoutEffect(() => {
+    if (inline) reportPresence(true, 'inline')
+    else reportPresence(present)
+  }, [inline, present, reportPresence])
+  if (toggle === undefined) return rows
+  const before = rows.slice(0, teamIndex)
+  const after = rows.slice(teamIndex + 1)
+  if (toggle === null) return [...before, ...after]
+  return <>
+    {before.length > 0 && <div role="menu" aria-label={label}>{before}</div>}
+    {toggle}
+    {after.length > 0 && <div role="menu" aria-label={label}>{after}</div>}
+  </>
+}
+
+export function NativeModelOptions({ host, sessionId, standard, reportPresence, dismissForConfirmation, ...controls }: { host: NativeModelOptionsHost; sessionId: string; standard: Record<string, unknown> } & NativeModelOptionsOwner): ReactNode {
   const entries = useSyncExternalStore(host.subscribe, host.options)
+  const panes = useSyncExternalStore(host.subscribe, host.panes)
   // The order a native list slot shows: registry sequence, then each entry's `order` (a stable sort).
   const options = useMemo(() => entries.filter(renderable).sort((a, b) => (a.options.order ?? 0) - (b.options.order ?? 0)), [entries])
-  // Counts entries: one may still render nothing for this session, which leaves the group empty and hidden.
-  // Reported before paint, so the first frame of an opened menu already has the options layout.
-  useLayoutEffect(() => { reportPresence(options.length > 0) }, [reportPresence, options.length])
-  return options.map(entry => <EntryBoundary key={entryKey(entry)} slot={OPTIONS} entry={entry} fallback={null}>
+  const rows = options.map(entry => <EntryBoundary key={entryKey(entry)} slot={OPTIONS} entry={entry} fallback={null}>
     <NativeEntry host={host} entry={entry} sessionId={sessionId} standard={standard} controls={controls} />
   </EntryBoundary>)
+  const teamIndex = options.findIndex(entry => entry.options.id === TEAM && entry.locale === TEAM && !entry.inject)
+  const pane = panes.find(entry => entry.options.key === TEAM)
+  const render = (toggle?: ReactNode) => <OptionList rows={rows} teamIndex={teamIndex} toggle={toggle} reportPresence={reportPresence} label={host.translate(OWN_LOCALE)('modelOptionsLabel')} />
+  if (teamIndex < 0 || !pane?.inject || pane.locale !== TEAM || !renderable(pane) || !hasTeamSession(standard) || standard.sessionId !== sessionId) return render()
+  return <EntryBoundary key={`${entryKey(pane)}:${sessionId}`} slot={PANES} entry={pane} fallback={render()}>
+    <TeamOptions host={host} pane={pane} session={standard} locked={controls.locked} dismiss={dismissForConfirmation ?? controls.dismiss} render={render} />
+  </EntryBoundary>
 }
 
 /** The pane registered under `paneKey`, given the same controls a native menu passes. */

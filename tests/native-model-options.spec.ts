@@ -4,7 +4,8 @@ import React from 'react'
 import { act, create, type ReactTestRenderer, type ReactTestRendererJSON } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => ({
+  Switch: (await import('../preview/ui-primitives.tsx')).Switch,
   IconCheckOutlineMedium: () => null,
   IconChevronDownOutlineMedium: () => null,
   IconChevronLeftOutlineMedium: () => null,
@@ -321,7 +322,7 @@ async function chatEntry(core: Awaited<ReturnType<typeof nativeCore>>, address: 
   const ctx = {
     get: (name: string) => services[name],
     effect: (install: () => unknown) => install(),
-    locale: { register: () => () => {}, bind: (namespace: string) => namespace === 'model-switch' ? t : (key: string) => key },
+    locale: { register: () => () => {}, bind: (namespace: string) => namespace === 'model-switch' ? t : (key: string, params?: Record<string, string>) => params?.message ?? key },
     slots: {
       entriesOfSlot: (key: string) => core.entriesOfSlot(key),
       getVersion: (key: string) => core.getVersion(key),
@@ -436,13 +437,139 @@ const paneControls = () => ({ locked: false, dismiss: vi.fn(), reportFailure: vi
 const optionControls = () => ({ ...paneControls(), openPane: vi.fn() })
 const row = (label: string) => () => React.createElement('button', { role: 'menuitem' }, label)
 /** The chat entry's picker for root session s1, opened. */
-async function openChatPicker(core: Awaited<ReturnType<typeof nativeCore>>) {
+async function openChatPicker(core: Awaited<ReturnType<typeof nativeCore>>, extra: Record<string, unknown> = {}) {
   const entry = await chatEntry(core, () => undefined)
   await act(async () => {
-    tree = create(React.createElement(SessionModelPicker, { ...sessionProps, ...entry.inject('s1'), mainStore: { subscribe, getSnapshot: () => mainSnapshot } } as never))
+    tree = create(React.createElement(SessionModelPicker, { ...sessionProps, ...entry.inject('s1'), mainStore: { subscribe, getSnapshot: () => mainSnapshot }, ...extra } as never))
   })
   await act(async () => { tree!.root.findAllByType('button')[0]!.props.onClick() })
 }
+
+describe('inline agent teamwork', () => {
+  const toggle = () => tree!.root.findByProps({ role: 'switch' })
+  const button = (label: string) => tree!.root.find(node => node.type === 'button' && node.children.includes(label))
+  const nextModel = () => tree!.root.findByProps({ 'aria-label': 'Provider' }).findByProps({ 'aria-label': 'Next model · Provider' })
+  const reopen = async () => { await act(async () => { tree!.root.findAllByType('button')[0]!.props.onClick() }) }
+
+  async function setup(extra: Record<string, unknown> = {}) {
+    const core = await nativeCore()
+    const select = vi.fn(async () => {})
+    const selectTeamMode = vi.fn(async (_sessionId: string, _enabled: boolean): Promise<string | null> => null)
+    const requestDisableConfirmation = vi.fn()
+    const inject = vi.fn((sessionId: string) => ({
+      selectTeamMode: (enabled: boolean) => selectTeamMode(sessionId, enabled),
+      requestDisableConfirmation,
+    }))
+    core.register({ name: OPTIONS, id: 'agent-team', locale: 'agent-team' }, row('Team settings'))
+    const unregister = core.register({ name: PANES, key: 'agent-team', locale: 'agent-team', inject }, () => null)
+    await openChatPicker(core, { select, ...extra })
+    return { core, inject, select, selectTeamMode, requestDisableConfirmation, unregister }
+  }
+
+  it('saves teamwork directly, follows the host projection and closes with Done without saving a model', async () => {
+    let enabled = false
+    const { select, selectTeamMode } = await setup({ useProjection: (key: string) => key === 'agentTeam' ? { enabled } : { lastUsed: null } })
+    selectTeamMode.mockImplementation(async (_sessionId, next) => { enabled = next; return null })
+    expect(tree!.root.findByProps({ className: pickerCss.nativeOptions }).props.role).toBe('group')
+    expect(toggle().props).toMatchObject({ 'aria-label': 'command.title', 'aria-checked': false, title: 'mode.description' })
+    expect(tree!.root.findByProps({ id: toggle().props['aria-describedby'] }).children).toContain(en.teamImmediate)
+    expect(text()).not.toContain('Team settings')
+    expect(text()).not.toContain(en.applySelection)
+    await act(async () => { toggle().props.onClick() })
+    expect(selectTeamMode).toHaveBeenCalledExactlyOnceWith('s1', true)
+    act(() => { button(en.done).props.onClick() })
+    expect(tree!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0)
+    await reopen()
+    expect(toggle().props['aria-checked']).toBe(true)
+    expect(select).not.toHaveBeenCalled()
+    expect(errors).toEqual([])
+  })
+
+  it('keeps an independent draft and saves it only through Apply Model', async () => {
+    const { select, selectTeamMode } = await setup()
+    act(() => { nextModel().props.onClick() })
+    await act(async () => { toggle().props.onClick() })
+    expect(selectTeamMode).toHaveBeenCalledExactlyOnceWith('s1', true)
+    expect(nextModel().props['aria-pressed']).toBe(true)
+    expect(button(en.applyModel).props.disabled).toBe(false)
+    act(() => { button(en.cancel).props.onClick() })
+    await reopen()
+    expect(nextModel().props['aria-pressed']).toBe(false)
+    expect(select).not.toHaveBeenCalled()
+    act(() => { nextModel().props.onClick() })
+    await act(async () => { button(en.applyModel).props.onClick() })
+    expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'p', model: 'n' })
+    expect(selectTeamMode).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets DSH confirm disabling after a turn and restores the interrupted draft once', async () => {
+    const { select, selectTeamMode, requestDisableConfirmation } = await setup({
+      useProjection: (key: string) => key === 'agentTeam' ? { enabled: true } : { lastUsed: mainSnapshot.value },
+    })
+    expect(text()).toContain(en.teamConfirmOff)
+    act(() => { nextModel().props.onClick() })
+    act(() => { toggle().props.onClick() })
+    expect(requestDisableConfirmation).toHaveBeenCalledOnce()
+    expect(tree!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0)
+    await reopen()
+    expect(nextModel().props['aria-pressed']).toBe(true)
+    act(() => { keyDown('Escape') })
+    await reopen()
+    expect(nextModel().props['aria-pressed']).toBe(false)
+    expect(selectTeamMode).not.toHaveBeenCalled()
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it('locks during writes, reports both failure paths and clears errors on retry', async () => {
+    const { selectTeamMode } = await setup()
+    const pending = Promise.withResolvers<string | null>()
+    selectTeamMode.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('unavailable'))
+    act(() => { toggle().props.onClick() })
+    expect(toggle().props.disabled).toBe(true)
+    expect(text()).toContain(en.statusSaving)
+    await act(async () => { pending.resolve('rejected') })
+    expect(tree!.root.findByProps({ role: 'alert' }).children).toEqual(['rejected'])
+    expect(toggle().props.disabled).toBe(false)
+    await act(async () => { toggle().props.onClick() })
+    expect(tree!.root.findByProps({ role: 'alert' }).children).toEqual(['unavailable'])
+    await act(async () => { toggle().props.onClick() })
+    expect(tree!.root.findAllByProps({ role: 'alert' })).toHaveLength(0)
+  })
+
+  it.each([
+    { useSession: (read: (value: unknown) => boolean) => read({ subagent: {} }) },
+    { useSessions: (read: (value: unknown) => boolean) => read({ byId: { s1: { origin: 'subagent' } }, projectionsBySession: {} }) },
+    { useProjection: () => undefined },
+  ])('skips child sessions and sessions with no teamwork projection (%#)', async extra => {
+    const { inject } = await setup(extra)
+    expect(inject).not.toHaveBeenCalled()
+    expect(tree!.root.findAllByProps({ role: 'switch' })).toHaveLength(0)
+    expect(button(en.applySelection).props.disabled).toBe(true)
+  })
+
+  it('waits for the model projection before allowing changes', async () => {
+    const { selectTeamMode } = await setup({ useProjection: (key: string) => key === 'agentTeam' ? { enabled: true } : undefined })
+    expect(toggle().props.disabled).toBe(true)
+    expect(selectTeamMode).not.toHaveBeenCalled()
+  })
+
+  it('preserves adjacent menu items and falls back to the host entry when the pane changes', async () => {
+    const { core, unregister } = await setup()
+    await act(async () => {
+      core.register({ name: OPTIONS, id: 'first', order: -1 }, row('Before'))
+      core.register({ name: OPTIONS, id: 'last', order: 1 }, row('After'))
+    })
+    const group = () => tree!.root.findByProps({ className: pickerCss.nativeOptions })
+    expect(group().findAllByType('button').map(control => control.props.role)).toEqual(['menuitem', 'switch', 'menuitem'])
+    expect(group().findAllByProps({ role: 'menu' })).toHaveLength(2)
+    await act(async () => {
+      unregister()
+      core.register({ name: PANES, key: 'agent-team', locale: 'agent-team', inject: () => ({ selectTeamMode: vi.fn() }) }, () => null)
+    })
+    expect(group().props.role).toBe('menu')
+    expect(group().findAllByType('button').map(control => control.children[0])).toEqual(['Before', 'Team settings', 'After'])
+  })
+})
 
 describe('a native entry that throws', () => {
   it('hides only that option and keeps the plugin’s menu, whether its inject or its render throws', async () => {

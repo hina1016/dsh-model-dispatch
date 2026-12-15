@@ -1,5 +1,5 @@
 /** One searchable, keyboard-accessible model menu shared by every surface. */
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FC, type KeyboardEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FC, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import type { ModelSelection, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { IconCheckOutlineMedium, IconChevronDownOutlineMedium, IconChevronLeftOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -39,7 +39,8 @@ export interface MenuPaneRef { key: string; title: string }
 export interface MenuOptionControls extends MenuControls {
   openPane: (pane: MenuPaneRef) => void
   /** Whether any option is registered; each may still render nothing, and the stylesheet hides an empty group. */
-  reportPresence: (present: boolean) => void
+  reportPresence: (present: boolean, layout?: 'menu' | 'inline') => void
+  dismissForConfirmation?: () => void
 }
 /** A portal that keeps this package's style scope where the host isolates package styles. */
 export type MenuPortal = FC<{ children?: ReactNode }>
@@ -113,7 +114,13 @@ export function ModelPicker({ sessionId, access, value, onChange, t, disabled, c
   const [inherit, setInherit] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [optionError, setOptionError] = useState<string | null>(null)
-  const [hasOptions, setHasOptions] = useState(false)
+  const [optionsLayout, setOptionsLayout] = useState<'menu' | 'inline'>()
+  const reportPresence = useCallback((present: boolean, layout: 'menu' | 'inline' = 'menu') => {
+    setOptionsLayout(present ? layout : undefined)
+  }, [])
+  const hasOptions = renderOptions !== undefined && optionsLayout !== undefined
+  const hasInlineSwitch = hasOptions && optionsLayout === 'inline'
+  const interrupted = useRef<{ sessionId: SessionId; value: ModelSelectionConfig | undefined; draft: ModelSelectionConfig } | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const [pane, setPane] = useState<MenuPaneRef | null>(null)
   // The option that opened the pane gets focus back when the pane closes.
@@ -170,6 +177,19 @@ export function ModelPicker({ sessionId, access, value, onChange, t, disabled, c
   const close = (focus = false): void => {
     if (savingRef.current) return
     setOpen(false); setPane(null); if (focus) triggerRef.current?.focus()
+  }
+  const dismissForConfirmation = (): void => {
+    if (sessionId && draft && !unchanged) interrupted.current = { sessionId, value, draft }
+    close(true)
+  }
+  const toggleMenu = (): void => {
+    if (open) { close(); return }
+    const previous = interrupted.current
+    interrupted.current = null
+    const next = previous && previous.sessionId === sessionId && sameSelection(previous.value, value) ? previous.draft : value
+    setDraft(next === undefined ? undefined : { ...next })
+    setQuery(''); setInherit(false); setError(null); setNotice(null); setOptionError(null)
+    setAnnouncement(''); setGhosts([]); setPane(null); setOpen(true); load()
   }
   const leavePane = (): void => { paneOpener.current = pane?.key ?? null; setPane(null) }
   useLayoutEffect(() => {
@@ -282,12 +302,12 @@ export function ModelPicker({ sessionId, access, value, onChange, t, disabled, c
       return
     }
     // A switch in a pane keeps its keys; one among the menu's native options is walked past like a row.
-    if (active?.closest('[role="switch"]') && !active.closest('[role="menu"]')) return
+    if (active?.closest('[role="switch"]') && pane) return
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
     if (event.target === searchRef.current && ['Home', 'End'].includes(event.key)) return
     event.preventDefault()
     // Native options' menu items follow the model rows, as they follow the cells of the host's own menu.
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[data-model-option]:not(:disabled), [role="menu"] [role^="menuitem"]:not(:disabled), [role="menu"] [role="switch"]:not(:disabled)') ?? [])
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[data-model-option]:not(:disabled), [role="menu"] [role^="menuitem"]:not(:disabled), [data-model-options] [role="switch"]:not(:disabled)') ?? [])
     const at = items.indexOf((row?.querySelector('[data-model-option]') ?? active) as HTMLButtonElement)
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : event.key === 'ArrowDown' ? (at + 1) % items.length : at <= 0 ? items.length - 1 : at - 1
     items[next]?.focus()
@@ -311,9 +331,7 @@ export function ModelPicker({ sessionId, access, value, onChange, t, disabled, c
   if (requireSession && sessionId === undefined) return <p className={css.muted}>{t('noSession')}</p>
   return (
     <div className={[css.root, compact ? css.compact : undefined, stretch ? css.stretch : undefined, className].filter(Boolean).join(' ')}>
-      <button ref={triggerRef} type="button" className={css.trigger} aria-label={fullLabel} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} title={triggerHint ? `${fullLabel}\n${triggerHint}` : fullLabel} disabled={blocked} onClick={() => {
-        if (open) close(); else { setQuery(''); setDraft(value === undefined ? undefined : { ...value }); setInherit(false); setError(null); setNotice(null); setOptionError(null); setAnnouncement(''); setGhosts([]); setPane(null); setOpen(true); load() }
-      }}>
+      <button ref={triggerRef} type="button" className={css.trigger} aria-label={fullLabel} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined} title={triggerHint ? `${fullLabel}\n${triggerHint}` : fullLabel} disabled={blocked} onClick={toggleMenu}>
         {roleLabel && <span className={css.role}>{roleLabel}</span>}
         <span className={css.triggerLabel}>{modelLabel}</span>
         {effortLabel && <span className={css.triggerEffort}>{effortLabel}</span>}
@@ -391,8 +409,8 @@ export function ModelPicker({ sessionId, access, value, onChange, t, disabled, c
               {!loading && visible.length === 0 && <div className={css.empty}>{t(normalized ? 'noResults' : 'emptyModels')}</div>}
             </div>
             {/* Native options render menu items, which a menu owns as in the host's own menu; their errors stay outside it. */}
-            {renderOptions && <div className={hasOptions ? css.nativeOptions : undefined} role={hasOptions ? 'menu' : undefined} aria-label={hasOptions ? t('modelOptionsLabel') : undefined}>
-              {renderOptions({ locked: blocked, dismiss: () => { close(true) }, reportFailure: setOptionError, reportPresence: setHasOptions, openPane: next => { setOptionError(null); setPane(next) } })}
+            {renderOptions && <div data-model-options className={hasOptions ? css.nativeOptions : undefined} role={hasOptions ? hasInlineSwitch ? 'group' : 'menu' : undefined} aria-label={hasOptions ? t('modelOptionsLabel') : undefined}>
+              {renderOptions({ locked: blocked, dismiss: () => { close(true) }, dismissForConfirmation, reportFailure: setOptionError, reportPresence, openPane: next => { setOptionError(null); setPane(next) } })}
             </div>}
             {renderOptions && hasOptions && optionError && <p className={css.optionError} role="alert">{optionError}</p>}
             {onClear && <button className={css.clear} type="button" aria-pressed={inherit} disabled={blocked} onClick={() => { setInherit(true); setNotice(null) }}>{clearLabel ?? t('modeFollow')}{inherit && <IconCheckOutlineMedium className={css.check} />}</button>}
@@ -418,8 +436,12 @@ export function ModelPicker({ sessionId, access, value, onChange, t, disabled, c
                 </div>
               </section> : <p className={css.effortUnavailable}>{t('emptyEfforts')}</p>)}
               <div className={css.confirmActions}>
-                <button type="button" className={css.cancel} disabled={saving} onClick={() => { close(true) }}>{t('cancel')}</button>
-                <button type="button" className={css.apply} disabled={blocked || unchanged || !(inherit ? onClear !== undefined : draftModel !== undefined)} onClick={apply}>{saving ? t('statusSaving') : t('applySelection')}</button>
+                {hasInlineSwitch && unchanged && !saving
+                  ? <button type="button" className={css.cancel} onClick={() => { close(true) }}>{t('done')}</button>
+                  : <>
+                    <button type="button" className={css.cancel} disabled={saving} onClick={() => { close(true) }}>{t('cancel')}</button>
+                    <button type="button" className={hasInlineSwitch ? `${css.apply} ${css.applyModel}` : css.apply} disabled={blocked || unchanged || !(inherit ? onClear !== undefined : draftModel !== undefined)} onClick={apply}>{saving ? t('statusSaving') : t(hasInlineSwitch ? 'applyModel' : 'applySelection')}</button>
+                  </>}
               </div>
             </div>
           </>}

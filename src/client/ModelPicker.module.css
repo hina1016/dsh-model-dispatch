@@ -13,6 +13,7 @@
 .menu { position: fixed; z-index: 10000; width: min(360px, calc(100vw - 24px)); display: flex; flex-direction: column; overflow: hidden; padding: 8px; border: 1px solid var(--dsw-alias-border-l2, #dedee3); border-radius: 14px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: 0 12px 40px #0002, 0 2px 8px #0001; color: var(--dsw-alias-label-primary, #27272f); box-sizing: border-box; }
 /* Native help portals sit at 1100. Use a lower layer only while native options or their pane are on screen. */
 .menuWithNativeOptions:has(> .nativeOptions:not(:empty), > .pane) { z-index: 1099; }
+.menu:has(.teamRow) { overflow-y: auto; overscroll-behavior: contain; }
 .menu[data-upwards="true"] { transform: translateY(-100%); }
 .menuHeader { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 3px 4px 9px; font-size: 13px; font-weight: 600; }
 .source { font-size: 10px; font-weight: 500; color: var(--dsw-alias-state-business-primary, #5269dc); background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #5269dc) 9%, transparent); border-radius: 4px; padding: 2px 6px; }
@@ -76,6 +77,16 @@
 .nativeOptions { flex: none; min-height: 44px; box-sizing: border-box; padding: 6px 0; border-top: 1px solid var(--dsw-alias-border-l2, #dedee3); }
 /* Laid out only while an option renders something: each option may skip a session (Agent Teams skips children). */
 .nativeOptions:empty { display: none; }
+.teamRow { position: relative; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 8px; border-radius: var(--dsw-radius-md, 8px); }
+.teamLabel { flex: 1; min-width: 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.teamHint { min-width: 0; color: var(--dsw-alias-label-secondary, #555560); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.teamRow .teamToggle { position: static; flex: none; }
+.teamToggle::after { content: ''; position: absolute; inset: 0; border-radius: var(--dsw-radius-md, 8px); }
+.teamRow:focus-visible, .teamRow .teamToggle:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, #5269dc); outline-offset: 2px; }
+@media (hover: hover) {
+  .teamRow:has(.teamToggle:not(:disabled)):hover, .cancel:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, #f3f3f7); }
+}
+@media (pointer: coarse) { .teamRow { min-height: 44px; } }
 .optionError { margin: 0; padding: 6px 8px; overflow-wrap: anywhere; color: var(--dsw-alias-state-error-primary, #c0392b); font-size: 12px; line-height: 18px; }
 /* A native option's detail pane replaces the model list; Back and Escape return to it. */
 .pane { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 120px; outline: none; }
@@ -118,10 +129,13 @@
 .cancel, .apply { height: 30px; padding: 0 13px; border: 1px solid var(--dsw-alias-border-l2, #dedee3); border-radius: 7px; font: inherit; font-size: 12px; cursor: pointer; }
 .cancel { background: transparent; color: var(--dsw-alias-label-secondary, #555560); }
 .apply { background: var(--dsw-alias-state-business-primary, #5269dc); border-color: transparent; color: white; }
+.applyModel { background: var(--dsw-alias-button-primary-fill, #0f1115); color: var(--dsw-alias-label-primary-foreground, #fff); }
+.applyModel:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, #43464b); }
 .cancel:disabled, .apply:disabled { opacity: .5; cursor: default; }
 .cancel:focus-visible, .apply:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, #5269dc); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
+  .teamToggle > * { transition: none; }
   .effort, .favoriteToggle, .chevron { transition: none; }
   .chipStar, .rowStar { transition: opacity 120ms ease-out; transform: none; }
   .effort:active:not(:disabled), .favoriteToggle:active:not(:disabled), .chipStar:active:not(:disabled), .rowStar:active:not(:disabled) { transform: none; }

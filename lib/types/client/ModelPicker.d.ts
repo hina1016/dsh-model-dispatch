@@ -44,7 +44,8 @@ export interface MenuPaneRef {
 export interface MenuOptionControls extends MenuControls {
     openPane: (pane: MenuPaneRef) => void;
     /** Whether any option is registered; each may still render nothing, and the stylesheet hides an empty group. */
-    reportPresence: (present: boolean) => void;
+    reportPresence: (present: boolean, layout?: 'menu' | 'inline') => void;
+    dismissForConfirmation?: () => void;
 }
 /** A portal that keeps this package's style scope where the host isolates package styles. */
 export type MenuPortal = FC<{

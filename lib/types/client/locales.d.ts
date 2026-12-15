@@ -65,6 +65,10 @@ export declare const zh: {
     subagentScope: string;
     cancel: string;
     applySelection: string;
+    done: string;
+    applyModel: string;
+    teamImmediate: string;
+    teamConfirmOff: string;
     routeUnavailable: string;
     routeUnverified: string;
     routeUnverifiedShort: string;
@@ -164,6 +168,10 @@ export declare const en: {
     subagentScope: string;
     cancel: string;
     applySelection: string;
+    done: string;
+    applyModel: string;
+    teamImmediate: string;
+    teamConfirmOff: string;
     routeUnavailable: string;
     routeUnverified: string;
     routeUnverifiedShort: string;

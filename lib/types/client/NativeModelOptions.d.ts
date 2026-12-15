@@ -1,6 +1,6 @@
 /** Render native model options and their detail panes without taking ownership of their declared slots. */
 import { type ReactNode } from 'react';
-import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots/client';
+import type { StoredEntry, Translate } from '@deepseek-ai/dsh-client-ui-slots/client';
 import type { MenuControls, MenuOptionControls } from './ModelPicker.tsx';
 declare const OPTIONS = "conversation.input.model.options";
 declare const PANES = "conversation.input.model.pane";
@@ -15,7 +15,7 @@ export interface NativeModelOptionsHost {
     options: () => readonly StoredEntry[];
     panes: () => readonly StoredEntry[];
     subscribe: (listener: () => void) => () => void;
-    translate: (namespace: string) => (key: string) => string;
+    translate: (namespace: string) => Translate;
 }
 export type NativeModelOptionsOwner = MenuOptionControls;
 /** The registry reads `slots` lacks. Without any one of them this bridge shows no native entry. */
@@ -26,8 +26,8 @@ export declare function missingSlotReads(slots: NativeSlotsFace): string[];
  * entries each slot renders instead of replacing native components or their
  * services.
  */
-export declare function nativeModelOptionsHost(slots: NativeSlotsFace, translate: (namespace: string) => (key: string) => string): NativeModelOptionsHost | undefined;
-export declare function NativeModelOptions({ host, sessionId, standard, reportPresence, ...controls }: {
+export declare function nativeModelOptionsHost(slots: NativeSlotsFace, translate: NativeModelOptionsHost['translate']): NativeModelOptionsHost | undefined;
+export declare function NativeModelOptions({ host, sessionId, standard, reportPresence, dismissForConfirmation, ...controls }: {
     host: NativeModelOptionsHost;
     sessionId: string;
     standard: Record<string, unknown>;
