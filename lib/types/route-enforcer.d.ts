@@ -12,14 +12,15 @@ export declare class RouteBlocked extends Error {
 export interface RoutingAgent {
     id: string;
     options?: AgentOptions;
+    model?: {
+        current?(): unknown;
+        select?(selection: ModelSelectionConfig): void;
+    };
     session: {
         header: {
             origin?: string;
             parentSession?: string;
         };
-        requestHeader?(): {
-            config: ModelSelectionConfig;
-        } | undefined;
     };
 }
 export interface RouteDecision {
@@ -48,6 +49,20 @@ export declare class RouteEnforcer {
     private attached;
     private requestGuards;
     private conflicts;
+    /**
+     * Routes a running child's step may still use after the user's latest
+     * choice: a step the host prepared before the choice keeps its model.
+     * `replaced` is the revision of the lock that choice replaced; a dispatch
+     * on that lock, while the new one is still being written, keeps them.
+     * Cleared once the child dispatches with a later lock.
+     */
+    private previous;
+    /** One native model choice per child at a time, so each reads the lock the last one left. */
+    private selecting;
+    /** Children whose lock holds a user's choice the host has not confirmed yet. */
+    private unconfirmed;
+    /** The route of each session's latest answer, which DSH's native summarizer targets. */
+    private answered;
     constructor(ctx: Context, current: () => Config, overrides: Overrides, locks: LockStore, admit: RouteAdmission, seams: HostSeams);
     /** Checked at every use: a missing seam pauses children until the host provides it again. */
     private requireSeams;
@@ -66,6 +81,22 @@ export declare class RouteEnforcer {
     created(agent: RoutingAgent): Promise<void>;
     requireLock(agent: RoutingAgent): RouteLock;
     request(agent: RoutingAgent, seed: LlmCallConfig): Promise<LlmCallConfig>;
+    /**
+     * Whether a step runs on the lock's route. A step on a route kept across the
+     * user's latest choice is admitted too; any other step is refused.
+     */
+    private admitStep;
+    /** A dispatch on a lock later than the one the user's choice replaced ends the kept routes. */
+    private settle;
+    /**
+     * Optional seam `subagents.selectModel`: a native model choice for a child.
+     * The user's choice replaces the lock before the host records it, so the
+     * guards never see the two disagree; any other authority cannot change it.
+     */
+    select<T>(childId: string, selection: ModelSelectionConfig, authority: unknown, run: (selection: ModelSelectionConfig) => Promise<T>): Promise<T>;
+    private selectNow;
+    /** Optional seam `subagentModelSelection.defaultRoute`: the Host child default is not a model's request. */
+    private hostDefault;
     verify(options: {
         sessionId?: string;
         provider: string;
@@ -73,16 +104,21 @@ export declare class RouteEnforcer {
         reasoningEffort?: string;
         purpose?: string;
     }): Promise<void>;
+    /**
+     * Whether a request uses the route of the session's latest answer, replayed
+     * from its log so it holds after a restart. A route that cannot be read is
+     * reported and allows nothing.
+     */
+    private answeredBy;
     /** Saved session override or settings default, without a live agent; not live-verified. */
     private savedRoute;
     private agent;
     header(id: string): Promise<RoutingAgent['session']['header'] | undefined>;
     confirm(parentId: string, childId: string, selection: ModelSelectionConfig): Promise<RouteLock>;
     /**
-     * Optional seam `agent.model.select`: hosts that fix a step's route from the
-     * recorded selection before `agent/request` (DSH 0.2.2) reject a different
-     * route there, so record the lock first. Without the method the request
-     * guard rewrites the route; either way a mismatch is never dispatched.
+     * `agent.model.select`: the host fixes a step's route from the recorded
+     * choice before `agent/request`, so record the lock there first. Without
+     * the method the request guard blocks the mismatching step instead.
      */
     private align;
     status(id: string): Promise<RouteStatus>;

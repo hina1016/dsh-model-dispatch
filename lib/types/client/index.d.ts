@@ -1,13 +1,11 @@
 /**
- * Browser half of dsh-model-dispatch: settings, plan-review, subagent model badges.
+ * Browser half of dsh-model-dispatch: settings, chat model controls, plan review, subagent model readouts.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { type LocaleKey } from './locales.ts';
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     interface LocaleNamespaceMap {
         'model-switch': LocaleKey;
-        /** Reuse stock ui-subagent dictionaries when replacing the catalog seat. */
-        'subagent': string;
     }
 }
 /**

@@ -11,18 +11,21 @@
 .chevron { flex: none; width: 12px; height: 12px; color: var(--dsw-alias-label-tertiary, #777784); transition: transform 120ms ease-out; }
 .trigger[aria-expanded="true"] .chevron { transform: rotate(180deg); }
 .menu { position: fixed; z-index: 10000; width: min(360px, calc(100vw - 24px)); display: flex; flex-direction: column; overflow: hidden; padding: 8px; border: 1px solid var(--dsw-alias-border-l2, #dedee3); border-radius: 14px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: 0 12px 40px #0002, 0 2px 8px #0001; color: var(--dsw-alias-label-primary, #27272f); box-sizing: border-box; }
-/* Native help portals sit at 1100. Use a lower layer only for pickers that host native options. */
-.menuWithNativeOptions { z-index: 1099; }
+/* Native help portals sit at 1100. Use a lower layer only while native options or their pane are on screen. */
+.menuWithNativeOptions:has(> .nativeOptions:not(:empty), > .pane) { z-index: 1099; }
 .menu[data-upwards="true"] { transform: translateY(-100%); }
 .menuHeader { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 3px 4px 9px; font-size: 13px; font-weight: 600; }
 .source { font-size: 10px; font-weight: 500; color: var(--dsw-alias-state-business-primary, #5269dc); background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #5269dc) 9%, transparent); border-radius: 4px; padding: 2px 6px; }
 .search { flex: none; width: 100%; height: 34px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--dsw-alias-border-l2, #dedee3); border-radius: 8px; outline: none; background: var(--dsw-alias-interactive-bg-hover, #f3f3f7); color: inherit; font: inherit; font-size: 12px; }
 .search:focus { border-color: var(--dsw-alias-state-business-primary, #5269dc); }
-.groups { flex: 1 1 auto; min-height: 44px; overflow-y: auto; overscroll-behavior: contain; padding-top: 4px; }
+/* Keyboard focus scrolls a row clear of the pinned group title. */
+.groups { flex: 1 1 auto; min-height: 44px; overflow-y: auto; overscroll-behavior: contain; padding-top: 4px; scroll-padding-top: 26px; }
 .group + .group { border-top: 1px solid var(--dsw-alias-border-l2, #dedee3); margin-top: 5px; padding-top: 4px; }
 .groupTitle { display: block; margin: 0; padding: 6px 5px; color: var(--dsw-alias-label-tertiary, #777784); font-size: 10px; line-height: 14px; font-weight: 600; }
+/* One-line rows leave the provider to its title, so the title stays while its rows scroll, on the menu's own fill. */
+.group > .groupTitle { position: sticky; top: -4px; z-index: 1; background: var(--dsw-alias-bg-layer-1, #fff); }
 .modelRow { display: flex; align-items: center; gap: 2px; }
-.option { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 7px 8px; border: 0; border-radius: 8px; outline: none; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.option { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 8px; border: 0; border-radius: 8px; outline: none; background: transparent; color: inherit; text-align: left; cursor: pointer; }
 .option:hover:not(:disabled), .option:focus-visible { background: var(--dsw-alias-interactive-bg-hover, #f3f3f7); }
 .option:disabled { opacity: .6; cursor: default; }
 .selected { background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #5269dc) 8%, transparent); }
@@ -59,6 +62,8 @@
 @media (hover: none) {
   .chipStar, .rowStar { opacity: 1; pointer-events: auto; transform: none; }
 }
+/* Touch keeps a 44px target. */
+@media (pointer: coarse) { .option { min-height: 44px; } }
 .clear { display: flex; align-items: center; justify-content: space-between; flex: none; width: 100%; padding: 9px 8px; margin-top: 5px; border: 0; border-top: 1px solid var(--dsw-alias-border-l2, #dedee3); background: transparent; color: var(--dsw-alias-label-secondary, #555560); text-align: left; font: inherit; font-size: 12px; cursor: pointer; }
 .scopeHint { flex: none; padding: 8px 4px 3px; color: var(--dsw-alias-label-tertiary, #777784); font-size: 10px; line-height: 15px; border-top: 1px solid var(--dsw-alias-border-l2, #dedee3); }
 .status, .empty, .muted { padding: 14px 7px; color: var(--dsw-alias-label-tertiary, #777784); font-size: 12px; }
@@ -69,7 +74,17 @@
 
 /* Native collaboration controls are an action group, not part of the model draft. */
 .nativeOptions { flex: none; min-height: 44px; box-sizing: border-box; padding: 6px 0; border-top: 1px solid var(--dsw-alias-border-l2, #dedee3); }
+/* Laid out only while an option renders something: each option may skip a session (Agent Teams skips children). */
+.nativeOptions:empty { display: none; }
 .optionError { margin: 0; padding: 6px 8px; overflow-wrap: anywhere; color: var(--dsw-alias-state-error-primary, #c0392b); font-size: 12px; line-height: 18px; }
+/* A native option's detail pane replaces the model list; Back and Escape return to it. */
+.pane { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 120px; outline: none; }
+.paneHeader { display: flex; align-items: center; gap: 4px; padding: 0 0 6px; border-bottom: 1px solid var(--dsw-alias-border-l2, #dedee3); }
+.paneBack { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; outline: none; background: transparent; color: var(--dsw-alias-label-secondary, #555560); cursor: pointer; }
+.paneBack:hover, .paneBack:focus-visible { background: var(--dsw-alias-interactive-bg-hover, #f3f3f7); }
+.paneBack svg { width: 14px; height: 14px; }
+.paneTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.paneBody { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-top: 6px; }
 
 /* Composer chips join the host's borderless composer controls: same height, type, and hover surface. */
 .compact .trigger { max-width: 260px; height: 28px; gap: 5px; padding: 0 6px 0 8px; border-color: transparent; border-radius: var(--dsw-radius-sm, 6px); background: transparent; }

@@ -5,7 +5,7 @@
  */
 import type { QuestionWait } from '@deepseek-ai/dsh-client-ui-user-questions/client';
 import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation/client';
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client';
 import type { LocaleKey } from './locales.ts';
 import type { ModelCatalogAccess } from './ModelPicker.tsx';
 export interface PlanReviewComposerInjected {

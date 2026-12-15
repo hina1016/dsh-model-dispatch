@@ -6,7 +6,7 @@
  * the composer picker honest.
  */
 
-import { SESSION_OVERRIDES_ROUTE } from '../label.ts'
+import { SESSION_OVERRIDES_ROUTE } from '../route-contract.ts'
 import type { ModelSelectionConfig } from '../shared.ts'
 
 export type SessionOverrideMap = Readonly<Record<string, ModelSelectionConfig>>
@@ -100,7 +100,7 @@ export class SessionOverrideStore {
     try {
       const response = await fetch(SESSION_OVERRIDES_ROUTE, { credentials: 'same-origin' })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const body = await response.json() as { ok?: boolean; value?: SessionOverrideMap }
+      const body = await response.json().catch(() => ({})) as { ok?: boolean; value?: SessionOverrideMap }
       if (body.ok !== true || body.value === undefined) {
         throw new Error('bad session-overrides payload')
       }

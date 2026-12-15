@@ -13,15 +13,16 @@ import { mergeAgentOptions } from './merge.ts'
 import { delegationSelection } from './delegation-selection.ts'
 import { type LockStore, validSelection } from './route-locks.ts'
 import { PLUGIN_VERSION, ROUTE_POLICY_VERSION, type RouteLock, type RouteSource, type RouteStatus } from './route-contract.ts'
-import { COMPACTION_ID_SEAM, START_PARENT_SEAM, lockPausedMessage, type HostSeams } from './host-seams.ts'
+import { COMPACTION_ID_SEAM, PARENT_MODEL_SEAM, PROVIDER_CONTRACT_SEAM, START_PARENT_SEAM, lockPausedMessage, type HostSeams } from './host-seams.ts'
+import { ANSWERED_ROUTE_REGISTRY_SEAM, ANSWERED_ROUTE_SEAM, AnsweredRoutes, answeredRoute } from './answered-route.ts'
 
 /**
  * Missing seams that pause children already running. An unreadable start
- * request stops only that start (`admitStart`); children that hold a lock keep
- * their requests.
+ * request, provider or parent model stops only new starts (`admitStart`,
+ * `delegate`, `decision`); children that hold a lock keep their requests.
  */
 function pausing(missing: readonly string[]): string[] {
-  return missing.filter(seam => seam !== START_PARENT_SEAM)
+  return missing.filter(seam => seam !== START_PARENT_SEAM && seam !== PROVIDER_CONTRACT_SEAM && seam !== PARENT_MODEL_SEAM)
 }
 export class RouteBlocked extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = 'ModelRouteBlocked' }
@@ -29,7 +30,19 @@ export class RouteBlocked extends Error {
 export interface RoutingAgent {
   id: string
   options?: AgentOptions
-  session: { header: { origin?: string; parentSession?: string }; requestHeader?(): { config: ModelSelectionConfig } | undefined }
+  model?: { current?(): unknown; select?(selection: ModelSelectionConfig): void }
+  session: { header: { origin?: string; parentSession?: string } }
+}
+/** The error code a native model choice reports when it may have been recorded without confirmed persistence. */
+const SELECTION_UNCONFIRMED = 'PERSISTENCE_UNCONFIRMED'
+/** The route a host fixed for a step, when it passes one (`modelSelection`). */
+function stepRoute(value: unknown): ModelSelectionConfig | undefined {
+  const route = value as { provider?: unknown; model?: unknown; reasoningEffort?: unknown } | undefined
+  if (typeof route?.provider !== 'string' || typeof route.model !== 'string') return undefined
+  return { provider: route.provider, model: route.model, ...route.reasoningEffort === undefined ? {} : { reasoningEffort: String(route.reasoningEffort) } }
+}
+function routeLabel(selection: Partial<ModelSelectionConfig>): string {
+  return `${selection.provider}/${selection.model}${selection.reasoningEffort === undefined ? '' : ' · ' + selection.reasoningEffort}`
 }
 export interface RouteDecision { selection: ModelSelectionConfig; source: RouteSource }
 export type RouteAdmission = (route: ModelSelectionConfig) => Promise<ModelSelectionConfig>
@@ -46,6 +59,20 @@ export class RouteEnforcer {
   private attached = new WeakSet<object>()
   private requestGuards = new WeakMap<object, () => unknown>()
   private conflicts = new Map<string, Partial<ModelSelectionConfig>>()
+  /**
+   * Routes a running child's step may still use after the user's latest
+   * choice: a step the host prepared before the choice keeps its model.
+   * `replaced` is the revision of the lock that choice replaced; a dispatch
+   * on that lock, while the new one is still being written, keeps them.
+   * Cleared once the child dispatches with a later lock.
+   */
+  private previous = new Map<string, { replaced: string; routes: ModelSelectionConfig[] }>()
+  /** One native model choice per child at a time, so each reads the lock the last one left. */
+  private selecting = new Map<string, Promise<unknown>>()
+  /** Children whose lock holds a user's choice the host has not confirmed yet. */
+  private unconfirmed = new Set<string>()
+  /** The route of each session's latest answer, which DSH's native summarizer targets. */
+  private answered = new AnsweredRoutes()
   constructor(private ctx: Context, private current: () => Config, private overrides: Overrides,
     readonly locks: LockStore, private admit: RouteAdmission, private seams: HostSeams) {}
 
@@ -91,9 +118,12 @@ export class RouteEnforcer {
       if (!validSelection(route.selection)) throw new RouteBlocked('INVALID_USER_SELECTION', 'The configured child model is incomplete')
       return { selection: { ...route.selection }, source: 'default' }
     }
-    const projections = this.ctx.get('sessionProjections') as { stateOf(session: unknown, key: string): { pending?: ModelSelectionConfig; lastUsed?: ModelSelectionConfig } | undefined } | undefined
-    const state = projections?.stateOf(parent.session, 'modelSelection')
-    const main = state?.pending ?? state?.lastUsed ?? parent.session.requestHeader?.()?.config ?? parent.options
+    // The parent's live choice, the same source native delegation inherits from.
+    const readable = typeof parent.model?.current === 'function'
+    this.seams.observe('model-lock', PARENT_MODEL_SEAM, readable, true)
+    if (!readable) throw new RouteBlocked('HOST_SEAMS_MISSING', lockPausedMessage([PARENT_MODEL_SEAM]))
+    let main: unknown
+    try { main = parent.model!.current!() } catch { main = undefined }
     if (!validSelection(main)) throw new RouteBlocked('MAIN_MODEL_UNAVAILABLE', 'Cannot determine the current main model; delegation is blocked')
     return { selection: { provider: main.provider, model: main.model, ...main.reasoningEffort === undefined ? {} : { reasoningEffort: String(main.reasoningEffort) } }, source: 'follow-main' }
   }
@@ -106,11 +136,19 @@ export class RouteEnforcer {
     this.requireSeams()
     const active = this.creation.getStore()
     const decision = active?.parentId === parent.id ? { selection: { ...active.selection }, source: active.source } : await this.resolve(parent)
-    const runtime = this.ctx.get('subagents') as { getProvider?(name: string): { prepareContinuable?: unknown } | undefined } | undefined
+    // Only a provider that declares local continuable children has them run as
+    // Agents here, where agent/request and llm/stream enforce the lock; any
+    // other backend executes through its own start() with its own model.
+    const runtime = this.ctx.get('subagents') as { getProvider?(name: string): { continuable?: unknown; start?: unknown } | undefined } | undefined
     const provider = runtime?.getProvider?.(providerName)
-    if (!provider || typeof provider.prepareContinuable !== 'function') throw new RouteBlocked('UNVERIFIABLE_BACKEND', 'This delegation backend cannot guarantee the selected child model')
+    if (provider !== undefined) {
+      const readable = provider.continuable === true || typeof provider.start === 'function'
+      this.seams.observe('model-lock', PROVIDER_CONTRACT_SEAM, readable, true)
+      if (!readable) throw new RouteBlocked('HOST_SEAMS_MISSING', lockPausedMessage([PROVIDER_CONTRACT_SEAM]))
+    }
+    if (provider?.continuable !== true) throw new RouteBlocked('UNVERIFIABLE_BACKEND', 'This delegation backend cannot guarantee the selected child model')
     const supplied = delegationSelection.getStore()
-    const candidate = supplied?.parent === parent ? supplied : requested
+    const candidate = supplied?.parent === parent ? supplied : this.hostDefault(requested) ? undefined : requested
     const conflict = candidate && (['provider', 'model', 'reasoningEffort'] as const)
       .some(key => candidate[key] !== undefined && candidate[key] !== decision.selection[key])
       ? { ...candidate.provider === undefined ? {} : { provider: String(candidate.provider) }, ...candidate.model === undefined ? {} : { model: String(candidate.model) }, ...candidate.reasoningEffort === undefined ? {} : { reasoningEffort: String(candidate.reasoningEffort) } } : undefined
@@ -120,7 +158,13 @@ export class RouteEnforcer {
     if (agent.session.header.origin !== 'subagent') return
     await this.ready()
     const existing = this.locks.get(agent.id)
-    if (existing) { this.align(agent, this.requireLock(agent).selection); return }
+    if (existing) {
+      // The host may resume a child to apply the user's choice, or for a
+      // message, before it confirms that choice. It records an accepted
+      // choice itself; recording it here would outlive a refusal.
+      if (!this.unconfirmed.has(agent.id)) this.align(agent, this.requireLock(agent).selection)
+      return
+    }
     const pending = this.creation.getStore()
     if (!pending || pending.parentId !== agent.session.header.parentSession) {
       this.blocked.set(agent.id, 'Confirm the model for this historical subagent before continuing')
@@ -138,11 +182,91 @@ export class RouteEnforcer {
   async request(agent: RoutingAgent, seed: LlmCallConfig): Promise<LlmCallConfig> {
     await this.ready()
     this.requireSeams()
-    const lock = this.requireLock(agent)
-    const route = await this.admit(lock.selection)
+    let lock = this.requireLock(agent)
+    let route = await this.admit(lock.selection)
+    // A refused choice may roll the lock back while its route is admitted:
+    // check the step against the lock in force.
+    for (let now = this.requireLock(agent); now.revision !== lock.revision; now = this.requireLock(agent)) {
+      lock = now
+      route = await this.admit(lock.selection)
+    }
     if (!sameSelection(route, lock.selection)) throw new RouteBlocked('LOCKED_MODEL_CHANGED', 'The provider changed the locked model or reasoning effort')
-    const { reasoningEffort: _oldEffort, ...rest } = seed
-    return { ...rest, provider: lock.selection.provider, model: lock.selection.model, ...lock.selection.reasoningEffort === undefined ? {} : { reasoningEffort: lock.selection.reasoningEffort as LlmCallConfig['reasoningEffort'] } }
+    // The host fixes a step's route before this request and rejects any change
+    // here, so a different route fails with the lock named instead.
+    const step = { provider: seed.provider, model: seed.model, ...seed.reasoningEffort === undefined ? {} : { reasoningEffort: String(seed.reasoningEffort) } }
+    if (this.admitStep(agent.id, step, lock)) this.settle(agent.id, lock)
+    return seed
+  }
+  /**
+   * Whether a step runs on the lock's route. A step on a route kept across the
+   * user's latest choice is admitted too; any other step is refused.
+   */
+  private admitStep(id: string, step: ModelSelectionConfig, lock: RouteLock): boolean {
+    if (sameSelection(step, lock.selection)) return true
+    if (this.previous.get(id)?.routes.some(route => sameSelection(route, step))) return false
+    throw new RouteBlocked('LOCKED_MODEL_CHANGED', `This step uses ${routeLabel(step)}, but the child is locked to ${routeLabel(lock.selection)}`)
+  }
+  /** A dispatch on a lock later than the one the user's choice replaced ends the kept routes. */
+  private settle(id: string, lock: RouteLock): void {
+    if (this.previous.get(id)?.replaced !== lock.revision) this.previous.delete(id)
+  }
+  /**
+   * Optional seam `subagents.selectModel`: a native model choice for a child.
+   * The user's choice replaces the lock before the host records it, so the
+   * guards never see the two disagree; any other authority cannot change it.
+   */
+  async select<T>(childId: string, selection: ModelSelectionConfig, authority: unknown,
+    run: (selection: ModelSelectionConfig) => Promise<T>): Promise<T> {
+    // A choice waits for the one before it, refused or not, so a rollback
+    // never writes back a lock another choice has not had confirmed.
+    const turn = (this.selecting.get(childId) ?? Promise.resolve()).catch(() => undefined)
+      .then(() => this.selectNow(childId, selection, authority, run))
+    this.selecting.set(childId, turn)
+    try { return await turn } finally { if (this.selecting.get(childId) === turn) this.selecting.delete(childId) }
+  }
+  private async selectNow<T>(childId: string, selection: ModelSelectionConfig, authority: unknown,
+    run: (selection: ModelSelectionConfig) => Promise<T>): Promise<T> {
+    await this.ready()
+    this.requireSeams()
+    const header = await this.header(childId)
+    if (header?.origin !== 'subagent' || typeof header.parentSession !== 'string') return run(selection)
+    const existing = this.locks.get(childId)
+    if (existing && existing.parentId !== header.parentSession) throw new RouteBlocked('INVALID_CHILD_OWNERSHIP', 'Child lock ownership does not match the session')
+    if ((authority as { kind?: unknown } | undefined)?.kind !== 'user') {
+      if (existing && sameSelection(selection, existing.selection)) return run(selection)
+      throw new RouteBlocked('LOCKED_MODEL_CHANGED', 'Only the user can change the model of this child')
+    }
+    // The adapter's effective effort is pinned, as at creation; the host
+    // records that same choice.
+    const admitted = await this.admit(selection)
+    const lock: RouteLock = { childId, parentId: header.parentSession, selection: admitted, source: 'user-confirmed', policyVersion: 1, revision: randomUUID() }
+    // A step the child already prepared keeps the route it had.
+    const kept = this.previous.get(childId)
+    const restore = (): void => { if (kept === undefined) this.previous.delete(childId); else this.previous.set(childId, kept) }
+    if (existing && !sameSelection(existing.selection, admitted)) {
+      this.previous.set(childId, { replaced: existing.revision, routes: [...kept?.routes ?? [], existing.selection] })
+    }
+    try { await this.locks.replace(childId, lock, existing?.revision) } catch (cause) { restore(); throw cause }
+    this.blocked.delete(childId); this.conflicts.delete(childId)
+    this.unconfirmed.add(childId)
+    try { return await run({ ...admitted }) } catch (cause) {
+      // Only an unconfirmed outcome may have changed the child; keep its lock then.
+      // A lock that cannot be restored stays on the refused choice, so the
+      // child's steps fail closed; the host's reason is what the user sees.
+      if ((cause as { code?: unknown } | null)?.code !== SELECTION_UNCONFIRMED) {
+        try { await this.locks.replace(childId, existing, lock.revision) } catch (failure) {
+          this.ctx.logger?.warn('Model switch: cannot restore the child model lock after the host refused a choice', failure)
+        } finally { restore() }
+      }
+      throw cause
+    } finally { this.unconfirmed.delete(childId) }
+  }
+  /** Optional seam `subagentModelSelection.defaultRoute`: the Host child default is not a model's request. */
+  private hostDefault(requested: AgentOptions | undefined): boolean {
+    if (!requested || requested.reasoningEffort !== undefined) return false
+    const settings = this.ctx.get('subagentModelSelection') as { defaultRoute?(): { provider?: unknown; model?: unknown } | undefined } | undefined
+    const route = typeof settings?.defaultRoute === 'function' ? settings.defaultRoute() : undefined
+    return route !== undefined && route.provider === requested.provider && route.model === requested.model
   }
   async verify(options: { sessionId?: string; provider: string; model: string; reasoningEffort?: string; purpose?: string }): Promise<void> {
     const loop = isAgentLoopRequest(options as GenerateOptions)
@@ -159,15 +283,27 @@ export class RouteEnforcer {
     await this.ready()
     this.requireSeams()
     if (!lock || (header && lock.parentId !== header.parentSession)) throw new RouteBlocked('MODEL_CONFIRMATION_REQUIRED', 'A verified child model lock is required before dispatch')
-    // Only the native, currently open compaction transaction may omit effort.
-    // A public purpose string alone never relaxes the lock, nor does a loop
-    // request carrying that string. Provider/model and ownership stay exact.
+    // Only the native, currently open compaction transaction may omit effort,
+    // as DSH's summary request does. A public purpose string alone never
+    // relaxes the lock, nor does a loop request carrying that string.
     const compactDefault = !loop && options.purpose === 'compaction' && options.reasoningEffort === undefined
       && agent !== undefined && this.compactions.has(agent.session)
     const fields = ['provider', 'model', 'reasoningEffort'] as const
-    const mismatches = fields.filter(key => !(key === 'reasoningEffort' && compactDefault) && lock.selection[key] !== options[key])
-    if (mismatches.length) {
-      const reason = 'Blocked model mismatch: ' + mismatches.map(key =>
+    const differences = (route: ModelSelectionConfig) => fields.filter(key => !(key === 'reasoningEffort' && compactDefault) && route[key] !== options[key])
+    const mismatches = differences(lock.selection)
+    // Only a step on the lock shows the child has moved on. A compaction
+    // summary, which may omit effort, can run inside a step still kept.
+    if (!mismatches.length && loop) this.settle(options.sessionId, lock)
+    // A step the child prepared before the user's latest choice finishes on its route.
+    const kept = mismatches.length > 0 && this.previous.get(options.sessionId)?.routes.some(route => differences(route).length === 0) === true
+    // DSH's native summary goes to the route of the child's latest answer, a
+    // parent's turn in inherited history included. That route already answered
+    // in this conversation, and the request is the one DSH sends without the
+    // plugin. Steps and any other route still need the lock.
+    const answered = mismatches.length > 0 && !kept && compactDefault && this.answeredBy(agent.session, options)
+    if (mismatches.length && !kept && !answered) {
+      // The reason keeps one prefix and only names the compaction after it.
+      const reason = `Blocked model mismatch${options.purpose === 'compaction' ? ' in a compaction summary' : ''}: ` + mismatches.map(key =>
         `${key} expected ${JSON.stringify(lock.selection[key]) ?? '<default>'}, received ${JSON.stringify(options[key]) ?? '<default>'}`).join('; ')
       this.blocked.set(options.sessionId, reason)
       throw new RouteBlocked('MODEL_ROUTE_MISMATCH', reason)
@@ -175,6 +311,17 @@ export class RouteEnforcer {
     this.blocked.delete(options.sessionId)
     this.actual.set(options.sessionId, { provider: options.provider, model: options.model,
       ...options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort } })
+  }
+  /**
+   * Whether a request uses the route of the session's latest answer, replayed
+   * from its log so it holds after a restart. A route that cannot be read is
+   * reported and allows nothing.
+   */
+  private answeredBy(session: object, route: { provider: string; model: string }): boolean {
+    const answered = this.answered.of(session)
+    if (answered === undefined) this.seams.observe('model-lock', ANSWERED_ROUTE_REGISTRY_SEAM, false)
+    else if (answered === false) this.seams.observe('model-lock', ANSWERED_ROUTE_SEAM, false)
+    return !!answered && answered.provider === route.provider && answered.model === route.model
   }
 
   /** Saved session override or settings default, without a live agent; not live-verified. */
@@ -198,9 +345,9 @@ export class RouteEnforcer {
   async header(id: string): Promise<RoutingAgent['session']['header'] | undefined> {
     const live = this.agent(id)
     if (live) return live.session.header
-    const persistence = this.ctx.get('sessionPersistence') as { stat(id: string): Promise<{ meta?: RoutingAgent['session']['header']; header?: RoutingAgent['session']['header'] } | undefined> } | undefined
+    const persistence = this.ctx.get('sessionPersistence') as { stat(id: string): Promise<{ header?: RoutingAgent['session']['header'] } | undefined> } | undefined
     const stat = await persistence?.stat(id)
-    return stat?.meta ?? stat?.header
+    return stat?.header
   }
   async confirm(parentId: string, childId: string, selection: ModelSelectionConfig): Promise<RouteLock> {
     await this.ready()
@@ -214,14 +361,12 @@ export class RouteEnforcer {
     return lock
   }
   /**
-   * Optional seam `agent.model.select`: hosts that fix a step's route from the
-   * recorded selection before `agent/request` (DSH 0.2.2) reject a different
-   * route there, so record the lock first. Without the method the request
-   * guard rewrites the route; either way a mismatch is never dispatched.
+   * `agent.model.select`: the host fixes a step's route from the recorded
+   * choice before `agent/request`, so record the lock there first. Without
+   * the method the request guard blocks the mismatching step instead.
    */
   private align(agent: RoutingAgent, selection: ModelSelectionConfig): void {
-    const model = (agent as { model?: { select?(selection: ModelSelectionConfig): void } }).model
-    if (typeof model?.select === 'function') model.select({ ...selection })
+    if (typeof agent.model?.select === 'function') agent.model.select({ ...selection })
   }
   async status(id: string): Promise<RouteStatus> {
     await this.initialize()
@@ -272,7 +417,12 @@ export class RouteEnforcer {
     this.requestGuards.set(agent, dispose)
   }
   installGuards(): void {
+    this.answered.install(this.ctx, this.seams)
     this.ctx.on('session/event', (session, event): undefined => {
+      if (event.type === 'assistant/message') {
+        this.seams.observe('model-lock', ANSWERED_ROUTE_SEAM, answeredRoute(event) !== undefined)
+        return
+      }
       if (event.type !== 'compaction/start' && event.type !== 'compaction/end') return
       // Without a readable id no compaction is open, so missing effort stays rejected.
       const id = (event.data as { compactionId?: unknown } | undefined)?.compactionId
@@ -286,8 +436,19 @@ export class RouteEnforcer {
       const agent = context.agent
       if (agent?.session.header.origin !== 'subagent') return next()
       await this.ready(); const lock = this.requireLock(agent as unknown as RoutingAgent)
+      // The host may fix the step's route before assembly and persist the
+      // rendered prompt: a step off the lock fails before anything is written.
+      // Assembly dispatches nothing, so the kept routes stay: the compaction
+      // this step's pre-step may run still summarizes on the route that answered.
+      const step = stepRoute((context as { modelSelection?: unknown }).modelSelection)
+      if (step !== undefined) {
+        try { this.admitStep(agent.id, step, lock) } catch (cause) {
+          this.blocked.set(agent.id, (cause as Error).message)
+          throw cause
+        }
+      }
       const assembled = await next()
-      return { ...assembled, variables: { ...assembled.variables, ...lock.selection } }
+      return { ...assembled, variables: { ...assembled.variables, ...step ?? lock.selection } }
     }, { prepend: true })
     this.ctx.on('agent/created', ({ agent }): undefined => { this.attachRequestGuard(agent as unknown as RoutingAgent & { ctx: Context }) })
     this.ctx.on('agent/disposed', ({ agent }): undefined => {

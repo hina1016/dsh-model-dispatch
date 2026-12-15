@@ -8,15 +8,9 @@ import type { ModelSelectionConfig } from './shared.ts'
 import { delegationSelection } from './delegation-selection.ts'
 import type { RouteEnforcer, RoutingAgent } from './route-enforcer.ts'
 
-interface CatalogModel {
-  id: string
-  name: string
-  reasoning?: { defaultEffort?: string; efforts: { id: string; name: string }[] }
-}
 interface CatalogRuntime {
-  listProviders(): { id: string; name: string }[]
-  listModels(provider: string): Promise<CatalogModel[]>
-  resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<CatalogModel>
+  listProviders(): { id: string }[]
+  listModels(provider: string): Promise<{ id: string }[]>
 }
 function catalog(ctx: Context): CatalogRuntime {
   const llm = ctx.get('llm') as CatalogRuntime | undefined
@@ -33,22 +27,11 @@ export async function assertCatalogRoute(ctx: Context, selection: ModelSelection
   }
 }
 
-export async function listCatalogModels(ctx: Context, args: unknown, signal: AbortSignal): Promise<string> {
-  const request = args as { provider?: string; model?: string }
-  const llm = catalog(ctx)
-  if (request.model !== undefined && request.provider === undefined) throw new Error('`model` requires `provider`')
-  if (request.provider === undefined) return llm.listProviders().map(p => `${p.id} — ${p.name}`).join('\n') || '(no LLM providers)'
-  if (!llm.listProviders().some(p => p.id === request.provider)) throw new Error(`Unknown model provider: ${request.provider}`)
-  const models = await llm.listModels(request.provider)
-  signal.throwIfAborted()
-  if (request.model === undefined) return models.map(m => `${request.provider}/${m.id} — ${m.name}`).join('\n') || '(no models)'
-  await assertCatalogRoute(ctx, { provider: request.provider, model: request.model })
-  const model = await llm.resolveModelInfo(request.provider, request.model, signal)
-  signal.throwIfAborted()
-  return `${request.provider}/${model.id} — ${model.name}\nReasoning efforts:\n${model.reasoning?.efforts.map(e => `${e.id}${e.id === model.reasoning?.defaultEffort ? ' (default)' : ''} — ${e.name}`).join('\n') || '(no advertised reasoning efforts)'}`
-}
-
-/** Adapt visible native tool bodies before assembly; restore them on unload. */
+/**
+ * Adapt native delegation tool bodies before a step offers them and before a
+ * call runs them; restore them on unload. One definition serves every
+ * session, so the adapted body reads the calling session's route per call.
+ */
 export function installSubagentCatalog(ctx: Context, authority: RouteEnforcer): void {
   ctx.inject(['tools'], scope => {
     const restorations = new WeakMap<ToolDefinition, { original: ToolDefinition['execute']; wrapped: ToolDefinition['execute'] }>()
@@ -66,14 +49,21 @@ export function installSubagentCatalog(ctx: Context, authority: RouteEnforcer): 
         : async (args, exec) => {
           const request = args as Record<string, unknown>
           const { provider, model, reasoning_effort, ...nativeArgs } = request
-          if (provider === undefined && model === undefined && reasoning_effort === undefined) return original.call(definition, args, exec)
-          if (!exec.agent) throw new Error('A child model selection requires a parent agent')
+          // Like the native tool, an empty string is an omitted field.
+          const routed = hasText(provider) || hasText(model) || hasText(reasoning_effort)
+          if (!exec.agent) {
+            if (!routed) return original.call(definition, args, exec)
+            throw new Error('A child model selection requires a parent agent')
+          }
           exec.signal.throwIfAborted()
+          // Only the fields the model wrote are its request: a route the host
+          // fills in for omitted ones (its default, or this tool's configured
+          // options) is not, so a call without any records no conflict.
           return delegationSelection.run({
             parent: exec.agent,
-            ...provider === undefined ? {} : { provider: provider as string },
-            ...model === undefined ? {} : { model: model as string },
-            ...reasoning_effort === undefined ? {} : { reasoningEffort: reasoning_effort as string },
+            ...hasText(provider) ? { provider } : {},
+            ...hasText(model) ? { model } : {},
+            ...hasText(reasoning_effort) ? { reasoningEffort: reasoning_effort } : {},
           }, () => original.call(definition, nativeArgs, exec))
         }
       definition.execute = wrapped
@@ -81,20 +71,29 @@ export function installSubagentCatalog(ctx: Context, authority: RouteEnforcer): 
       definitions.add(new WeakRef(definition))
     }
     scope.on('system-prompt/assemble', async (_assembly, context, next) => {
-      // Optional seam: without it, tool arguments stay native and every start
-      // still passes the authority, so no request may fail here.
-      if (context.agent && typeof scope.tools.get === 'function') {
-        // The Agent is the native registry's scope key. Do not register a
-        // shadow tool or change its schema, outputs, provider, or restrictions.
-        const schemas = scope.tools.schemas?.(context.agent) ?? [{ name: 'subagent' }]
-        for (const schema of schemas) {
-          const definition = scope.tools.get(schema.name, context.agent)
-          if (definition && isDelegationTool(definition)) adapt(definition)
-        }
-        adapt(scope.tools.get('list_subagent_models', context.agent))
+      // Optional seams: the entries this model step declared
+      // (`context.toolStep.declarations`, the exact definitions its direct
+      // calls execute), else the agent's current entries (`tools.getAll`).
+      // Without either, or while they cannot be listed, tool arguments stay
+      // native and every start still passes the authority, so no request may
+      // fail here. Do not register a shadow tool or change its schema,
+      // outputs, provider, or restrictions.
+      for (const definition of declaredTools(scope.tools, context)) {
+        if (definition.name === 'list_subagent_models' || isDelegationTool(definition)) adapt(definition)
       }
       return next()
     }, { prepend: true })
+    // Optional seam `tools/execute` with `exec.definition`: the definition the
+    // host runs for this call once the waterfall reaches its body, including a
+    // call a PTC program makes, whose step declares only the program tool, so
+    // assembly never sees it. Only the definition is adapted, never the call:
+    // its arguments stay as the model wrote them, and the waterfall goes on.
+    // A call without a definition is an unknown tool that runs no body.
+    scope.on('tools/execute', (exec, next) => {
+      const definition = exec.definition
+      if (definition !== undefined && (definition.name === 'list_subagent_models' || isDelegationTool(definition))) adapt(definition)
+      return next()
+    })
     scope.effect(() => () => {
       for (const reference of definitions) {
         const definition = reference.deref()
@@ -106,12 +105,23 @@ export function installSubagentCatalog(ctx: Context, authority: RouteEnforcer): 
   })
 }
 
-/** Native delegation's canonical output identifies aliases without matching prose. */
+/** The tool entries a model step offers, read through whichever seam the host provides. */
+function declaredTools(tools: unknown, context: { agent?: unknown; toolStep?: unknown }): readonly ToolDefinition[] {
+  const step = context.toolStep as { declarations?: unknown } | undefined
+  if (Array.isArray(step?.declarations)) return step.declarations as readonly ToolDefinition[]
+  const registry = tools as { getAll?(agent: unknown): readonly ToolDefinition[] } | undefined
+  if (!context.agent || typeof registry?.getAll !== 'function') return []
+  // The Agent is the native registry's scope key.
+  try { return registry.getAll(context.agent) } catch { return [] /* no loaded or unambiguous tool root for this agent */ }
+}
+/** Native delegation's canonical output, an activation and its name, identifies aliases without matching prose. */
 export function isDelegationTool(definition: ToolDefinition): boolean {
   if (definition.name === 'subagent') return true
-  const schema = definition.output.schema as { properties?: { kind?: { const?: string }; subagentId?: unknown }; oneOf?: { properties?: { kind?: { const?: string } } }[] }
-  const parameters = definition.parameters as { properties?: Record<string, unknown> }
-  return Boolean(parameters.properties?.prompt && parameters.properties?.description
-    && ((schema.properties?.kind?.const === 'activation' && schema.properties.subagentId)
-      || schema.oneOf?.some(branch => ['foreground', 'background', 'continuable'].includes(branch.properties?.kind?.const ?? ''))))
+  const schema = definition.output?.schema as { properties?: { kind?: { const?: string }; name?: unknown } } | undefined
+  const parameters = definition.parameters as { properties?: Record<string, unknown> } | undefined
+  return Boolean(parameters?.properties?.prompt && parameters.properties.description
+    && schema?.properties?.kind?.const === 'activation' && schema.properties.name)
+}
+function hasText(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
 }

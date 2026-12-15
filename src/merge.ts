@@ -8,6 +8,8 @@ import type { ModelSelectionConfig } from './shared.ts'
 /**
  * Apply a user selection over existing request agentOptions.
  * Only non-route request fields survive; the user owns the complete route.
+ * The effort key is always present: an explicit undefined keeps the host from
+ * giving a child on the parent's route the parent's effort.
  */
 export function mergeAgentOptions(
   requested: AgentOptions | undefined,
@@ -18,8 +20,6 @@ export function mergeAgentOptions(
     ...other,
     provider: selection.provider,
     model: selection.model,
-    ...selection.reasoningEffort === undefined
-      ? {}
-      : { reasoningEffort: selection.reasoningEffort as AgentOptions['reasoningEffort'] },
+    reasoningEffort: selection.reasoningEffort as AgentOptions['reasoningEffort'],
   }
 }

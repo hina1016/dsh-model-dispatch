@@ -24,7 +24,8 @@ export class RouteStatusStore {
   }
   private publish(id: string, value: RouteSnapshot): void { this.snapshots.set(id, value); for (const fn of this.listeners) fn() }
   private async read(response: Response, id: string): Promise<RouteStatus> {
-    const body = await response.json() as { ok?: boolean; value?: RouteStatus; error?: { message?: string } }
+    // The web server refuses an unauthorized request in plain text before the route runs.
+    const body = await response.json().catch(() => ({})) as { ok?: boolean; value?: RouteStatus; error?: { message?: string } }
     const value = body.value
     if (!response.ok || !body.ok || value?.sessionId !== id || value.policyVersion !== ROUTE_POLICY_VERSION) throw new Error(body.error?.message ?? `Routing protection unavailable (HTTP ${response.status})`)
     return value

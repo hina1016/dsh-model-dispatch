@@ -20,6 +20,11 @@ describe('host-acknowledged route UI', () => {
     release(response({ ...good, state: 'confirmation-required' })); await old
     expect(store.get('child').value?.state).toBe('locked')
   })
+  it('names the HTTP status when the web server refuses in plain text', async () => {
+    const store = new RouteStatusStore(); vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('unauthorized', { status: 401, headers: { 'content-type': 'text/plain' } })))
+    await expect(store.refresh('child')).rejects.toThrow('HTTP 401')
+    expect(store.get('child').error).toContain('HTTP 401')
+  })
   it('clears a stale locked badge after a later health failure', async () => {
     const store = new RouteStatusStore(); vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response(good)).mockRejectedValueOnce(new Error('Disconnected')))
     await store.refresh('child'); await expect(store.refresh('child')).rejects.toThrow('Disconnected')

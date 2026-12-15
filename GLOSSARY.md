@@ -9,11 +9,11 @@ A named point where the plugin attaches to DSH: a service, a method, an event, t
 _Avoid_: interface, API, adaptation baseline（适配基线）, version adaptation（版本适配）
 
 **Capability**（能力）:
-A user-facing function of the plugin that depends on a set of host seams and is enabled, switched off or paused as a whole. This plugin's capabilities are the model lock, plan auto-switch (together with new-chat default protection), and each UI entry.
+A user-facing function that depends on a set of host seams. A missing seam can affect all or part of a capability. This plugin's capabilities are the model lock, plan auto-switch (together with new-chat default protection), and each UI entry.
 _Avoid_: feature module（功能模块）, feature（特性）
 
 **Degraded**（降级）:
-The state of a capability with at least one missing host seam: it is switched off or paused, and the user is told which seams are missing.
+The state of a capability with at least one missing host seam, or with host data of an unexpected shape. Depending on the seam, the capability is switched off, paused, stops only new subagent starts, or runs conservatively (a model may switch one step late, or compaction summaries are checked strictly); the plugin names the missing or mismatched seams in its notices and in the host log.
 _Avoid_: broken, unsupported（不支持）
 
 **Verified version**（已验证版本）:

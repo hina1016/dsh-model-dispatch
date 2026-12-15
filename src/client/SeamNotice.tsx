@@ -3,7 +3,7 @@ import type { CapabilityId, CapabilityReport } from '../route-contract.ts'
 import type { LocaleKey } from './locales.ts'
 
 /** Host capabilities plus UI entries the client checks itself. */
-export type UiCapability = CapabilityId | 'chat-controls' | 'subagent-catalog'
+export type UiCapability = CapabilityId | 'chat-controls' | 'child-model' | 'native-options'
 export interface UiCapabilityReport extends Omit<CapabilityReport, 'capability'> { capability: UiCapability }
 
 /** [missing seams: off or paused, unexpected data only: conservative fallback] */
@@ -11,7 +11,8 @@ const IMPACT: Record<UiCapability, readonly [LocaleKey, LocaleKey]> = {
   'model-lock': ['seamLockPaused', 'seamLockStrict'],
   'plan-switch': ['seamPlanOff', 'seamPlanLate'],
   'chat-controls': ['seamChatOff', 'seamChatOff'],
-  'subagent-catalog': ['seamCatalogOff', 'seamCatalogOff'],
+  'child-model': ['seamChildModelOff', 'seamChildModelOff'],
+  'native-options': ['seamNativeOptionsOff', 'seamNativeOptionsOff'],
 }
 
 /** Whether the model lock is paused, so a raw host error would repeat this notice. */

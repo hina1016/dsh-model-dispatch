@@ -10,10 +10,10 @@ export declare const MODEL_SWITCH_SETTINGS_NAMESPACE = "model-switch";
 /**
  * Schemastery schema for the settings section / composition entry.
  *
- * DSH 0.2.x serves and mutates plugin settings exclusively through
- * `volatile`-marked fields of the plugin's Config schema (dsh-settings refuses
- * writes to entries without them), so both routes are volatile: settings-UI
- * edits apply live without restarting the plugin.
+ * The host serves and mutates plugin settings only through `volatile`-marked
+ * fields of the plugin's Config schema (dsh-settings refuses writes to entries
+ * without them), so both routes are volatile: settings-UI edits apply live
+ * without restarting the plugin.
  */
 export declare const ConfigSchema: z<Schemastery.ObjectS<NoInfer<{
     subagent: z<NoInfer<RouteSwitchConfig>, NoInfer<RouteSwitchConfig>, "volatile-defined">;

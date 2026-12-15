@@ -3,23 +3,23 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
+import { dirname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transform } from 'lightningcss'
 import { defineConfig, type UserConfig } from 'tsdown'
 import { bundleInputPaths, bundleInputsLine } from './scripts/bundle-inputs.mjs'
 
+// Module ids the host module system supplies: React through its provides,
+// the rest as package entries (`<package>` and `<package>/client` name the same entry).
 const PLATFORM_MODULES = [
   'react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis',
   '@deepseek-ai/dsh-client-ui-slots',
-  '@deepseek-ai/dsh-client-web-react',
   '@deepseek-ai/dsh-client-ui-primitives',
-  '@deepseek-ai/dsh-client-ui-attachment',
-  '@deepseek-ai/dsh-client-schema-form',
 ]
 
-// Loaded by the host through package.json `dsh.client.inject`; required at
-// runtime for the official question/plan-review carrier (PendingQuestion).
+// The official question/plan-review carrier. Only its types are imported
+// today; listing it keeps a runtime import external, loaded by the host
+// through package.json `dsh.client.inject`.
 const QUESTIONS_CARRIER = '@deepseek-ai/dsh-client-ui-user-questions/client'
 const CLIENT_EXTERNALS: readonly string[] = [...PLATFORM_MODULES, QUESTIONS_CARRIER]
 const INLINE_SAFE = /^@deepseek-ai\/dsh-(host-apiproxy|session|llm|tools|brand)(\/|$)/
@@ -35,6 +35,16 @@ const PLUGIN_ID: string = JSON.parse(
 // the bundle is the same wherever it is built and carries no local path.
 const ROOT = dirname(fileURLToPath(import.meta.url))
 const repoPath = (path: string): string => relative(ROOT, path).split(sep).join('/')
+
+// CSS of the bundled CSS modules, by path within the package. The bundle's
+// registration hands it to the host as `meta().stylesheets`; the host renderer
+// installs, replaces and removes the style elements, so the code never does.
+const stylesheets = new Map<string, string>()
+function registrationMeta(): string {
+  const entries = [...stylesheets].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([path, css]) => `${JSON.stringify(path)}: { text: () => ${JSON.stringify(css)} }`)
+  return `meta: () => ({ stylesheets: { ${entries.join(', ')} } })`
+}
 
 const config: UserConfig = {
   name: `${PLUGIN_ID}/client`,
@@ -64,7 +74,8 @@ const config: UserConfig = {
       )
     },
   }, {
-    name: 'dsh-css-modules-inline',
+    name: 'dsh-css-modules-meta',
+    buildStart() { stylesheets.clear() },
     resolveId(source: string, importer: string | undefined) {
       if (!source.endsWith('.module.css')) return null
       const abs = importer !== undefined ? sourceAssetPath(source, importer) : source
@@ -85,18 +96,8 @@ const config: UserConfig = {
       const classMap: Record<string, string> = {}
       const sorted = Object.entries(cssExports ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       for (const [local, exp] of sorted) classMap[local] = exp.name
-      return [
-        `const css = ${JSON.stringify(code.toString())};`,
-        `const tagId = ${JSON.stringify(`${PLUGIN_ID}/${basename(fileId)}`)};`,
-        'if (typeof document !== \'undefined\' && document.querySelector(\'style[data-plugin-css=\' + JSON.stringify(tagId) + \']\') === null) {',
-        '  const tag = document.createElement(\'style\');',
-        `  tag.dataset.plugin = ${JSON.stringify(PLUGIN_ID)};`,
-        '  tag.dataset.pluginCss = tagId;',
-        '  tag.textContent = css;',
-        '  document.head.appendChild(tag);',
-        '}',
-        `export default ${JSON.stringify(classMap)};`,
-      ].join('\n')
+      stylesheets.set(cssPath, code.toString())
+      return `export default ${JSON.stringify(classMap)};`
     },
   }, {
     name: 'dsh-bundle-inputs',
@@ -112,7 +113,7 @@ const config: UserConfig = {
   outputOptions: {
     entryFileNames: 'client.js',
     banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PLUGIN_ID)}, factory: (require) => {`,
-    footer: 'return module.exports; } });',
+    footer: () => `return module.exports; }, ${registrationMeta()} });`,
     intro: 'var module = { exports: {} }; var exports = module.exports;',
   },
 }

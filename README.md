@@ -6,7 +6,7 @@ English | [中文](README.zh.md)
 
 Without the plugin, subagents inherit the main model and plan mode uses it too. With it you can choose them separately: a fast, cheap model for everyday chat, your strongest model for planning, and a third one for the subagents that do the work. You choose once, and the plugin makes sure each of them really runs on the model you chose.
 
-> Based on the design and code of [lincong1987/dsh-model-switch](https://github.com/lincong1987/dsh-model-switch) (DSH 0.1.x only), rewritten and extended for DSH 0.2.x. See [Credits](#credits).
+> Based on the design and code of [lincong1987/dsh-model-switch](https://github.com/lincong1987/dsh-model-switch) (DSH 0.1.x only), rewritten and extended for DSH 0.2.x, and moved to the DSH 0.3 interfaces in 1.4.0. See [Credits](#credits).
 
 ## Three roles, three choices
 
@@ -21,19 +21,19 @@ Each choice includes a reasoning effort. Every model configured in DSH is availa
 ## What the plugin guarantees
 
 - **A choice is a lock.** A subagent's model and reasoning effort are locked when it is created, and stay the same through follow-ups, retries, and restarts. If the main agent asks for a different model in its tool call, your choice still wins.
-- **Planning ends, your model comes back.** Entering plan mode switches to the planning model for the time being. After you approve the plan or run `/plan off`, the first execution request already uses your original main model and effort.
+- **Planning ends, your model comes back.** With a separate planning model configured, approval or `/plan off` restores your main model and effort for the first execution request. When planning follows the main model, a manual change during planning stays in effect.
 - **Chat choices leave the defaults alone.** Changes made in the chat bar affect the current session only. What a new session uses is decided by the settings page alone.
 - **It stops instead of switching models behind your back.** If a model is unavailable, the configuration is damaged, or a save fails, the request stops and tells you why. Nothing falls back to another model.
 
 ## Install
 
-It installs on any DSH version, with no local build.
+**Use 1.4.0 with DSH 0.3.** If you're on DSH 0.2.x, stay on [1.3.2](https://github.com/hina1016/dsh-model-dispatch/releases/tag/v1.3.2). The upgrade keeps model locks and session settings. No local build is required.
 
 1. Wait for running DSH tasks to finish.
 2. Run the install command, replacing `desktop` with the profile you use:
 
    ```bash
-   dsh plugin --profile desktop add github:hina1016/dsh-model-dispatch
+   dsh plugin --profile desktop add github:hina1016/dsh-model-dispatch#v1.4.0
    ```
 
 3. **Fully quit DSH and open it again.** Refreshing the page is not enough: that reloads only the interface, and the host part that enforces the model lock needs a restart.
@@ -58,12 +58,13 @@ The chat input shows a **Main** chip and a **Subagent** chip, each naming its cu
 2. The menu stays open, so you can adjust the reasoning effort at the bottom.
 3. Click **Apply** to save. Cancel, Escape, or a click outside the menu saves nothing.
 
-The **Main** menu preserves DSH's native **Agent teamwork** switch between the model list and the **Cancel / Apply** editor. Click the ⓘ next to it for help. Teamwork is a separate session setting. Click **Apply** to save model changes.
+The **Main** menu keeps DSH's native **Agent teamwork** entry, which reads **On** or **Off**, between the model list and the **Cancel / Apply** editor. It opens the teamwork detail page; Back or Escape returns to the model list. Teamwork is a separate session setting. Click **Apply** to save model changes. Turning teamwork off once the conversation has started makes DSH close the menu before it asks you to confirm, so a model change you have not applied yet has to be picked again.
 
 What each chip affects:
 
 - The **Main** chip changes the current session only.
 - The **Subagent** chip always shows the model new subagents will use. Changing it affects subagents created afterwards; running subagents keep their model. To go back to the default, pick the default model from the list.
+- In a subagent's own session, the chip reads **This subagent**. A model picked there changes that subagent's own lock: its later requests and the subagents it starts from then on use the new model. Only subagents that DSH can continue can be changed this way; on other backends the chip is read-only.
 
 ### 3. What happens in plan mode
 
@@ -77,7 +78,9 @@ Planning (planning model) ── plan declined ──▶ stays in plan mode on t
 Execution (the main model and effort from before planning)
 ```
 
-The review panel names the model that execution will restore. Subagents take no part in this switch and keep their own locked model.
+The review panel names the model that execution will restore or tells you it will keep the current model. Subagents keep their own locked model.
+
+If the main provider is unavailable, pick another model in the chat bar to continue, or retry when the original model is available again. Changing only the reasoning effort leaves the restore pending. See the [1.4.0 notes](docs/releases/1.4.0-dsh-0.3.0-seams.md#计划自动换模) for timing exceptions.
 
 ### 4. Favorite the combinations you use
 
@@ -91,7 +94,9 @@ The first of these that has a value:
 2. **Subagent default** in settings;
 3. the main session's current model.
 
-Model and reasoning effort are locked as one choice. A subagent's own subagents inherit the same lock. The full rules are in [1.2.0 route locking](docs/releases/1.2.0-route-locking.md).
+The **default subagent model** in DSH 0.3 settings is not part of this order; it has no effect while the plugin is installed.
+
+Model and reasoning effort are locked as one choice. A subagent's own subagents inherit the same lock. Once a subagent exists, its lock changes only when you pick another model on the **This subagent** chip in its own session. The full rules are in [1.2.0 route locking](docs/releases/1.2.0-route-locking.md).
 
 ## FAQ
 
@@ -111,7 +116,7 @@ That is 1.3.0 on DSH 0.2.2-rc.3: the host changed the shape of the arguments it 
 By design: you decide which model a subagent uses, not the model. The interface shows "Conflicting tool or preset selection ignored".
 
 **I changed the subagent model, but a running subagent did not change.**
-Existing subagents stay locked. A new choice applies to subagents created afterwards; to run a task on another model, start a new subagent.
+The **Subagent** chip in the chat applies to subagents created afterwards; existing subagents stay locked. To change one subagent's model, open its session and pick a model on the **This subagent** chip. The step already under way finishes on the old model; the next step uses the new one.
 
 **Saving says the model is invalid?**
 Before saving, the plugin asks DSH whether that exact provider, model, and effort combination is usable. Providers with similar names are not interchangeable, so pick the model again from the correct provider group.
@@ -120,13 +125,18 @@ Before saving, the plugin asks DSH whether that exact provider, model, and effor
 They live in the browser's local storage and do not sync. Model settings and locks are not affected.
 
 **Which DSH versions are supported?**
-It installs on any version; which functions run depends on the interfaces that DSH provides. Versions where the full test suite passed are listed in [verified versions](docs/verified-versions.md), as a reference and not as an install condition.
+It installs on any version; which functions run depends on the interfaces that DSH provides. Versions where the full test suite passed are listed in [verified versions](docs/verified-versions.md), as a reference and not as an install condition. 1.4.0 reads only the DSH 0.3 interfaces and does not work properly on DSH 0.2.x: new subagent starts are stopped, the chat bar falls back to DSH's native model picker, plan mode no longer switches models, and the settings page reports only part of this degradation. 1.3.2 is for DSH 0.2.x only and does not work on 0.3.x: DSH 0.3 removed the interface it reads the model catalog from, so the chat bar's model selection, which 1.3.2 takes over, stops working; it also refuses every subagent start with `This delegation backend cannot guarantee the selected child model`. If you are still on 0.2.x, install 1.3.2:
+
+```bash
+dsh plugin --profile desktop add github:hina1016/dsh-model-dispatch#v1.3.2
+```
 
 ## Release history
 
 | Version | Main changes |
 |---|---|
-| 1.3.2 | Restores DSH's native Agent teamwork switch inside the plugin's model menu. [Notes](docs/releases/1.3.2-native-model-options.md) |
+| 1.4.0 | Adapts to DSH 0.3.0: stops using the DSH 0.2.x interfaces; a subagent's own session can change that subagent's model; Agent teamwork becomes an entry in the menu, with its switch on the entry's detail page; the model menu shows one line per model and adds a second line only when names are ambiguous; the session panel shows each subagent's locked model. [Notes](docs/releases/1.4.0-dsh-0.3.0-seams.md) |
+| 1.3.2 | Restores DSH's native Agent teamwork switch inside the plugin's model menu. For DSH 0.2.x only. [Notes](docs/releases/1.3.2-native-model-options.md) |
 | 1.3.1 | Fixes subagents failing to start on DSH 0.2.2-rc.3, and the session-header subagent catalog opening invisibly on DSH 0.2.2. [Notes](docs/releases/1.3.1-dsh-0.2.2-fixes.md) |
 | 1.3.0 | No DSH version gate; when DSH lacks an interface, only the affected function is switched off, with the reason shown; adapts to DSH 0.2.2; favorites keep the reasoning effort. [Notes](docs/releases/1.3.0-host-seams.md) |
 | 1.2.3 | Aligned with DSH Desktop 0.2.1-rc.5. [Notes](docs/releases/1.2.3-compatibility.md) |
@@ -166,7 +176,7 @@ To run the contract suite on a full DSH host, with simulated models and no paid 
 DSH_TEST_MODULE_ROOT=/absolute/path/to/dsh/node_modules node scripts/verify-host.mjs
 ```
 
-The script uses its own temporary profile and leaves your desktop profile untouched. It checks native tool execution, nested delegation, request headers, and adapter dispatch, and asserts that the model the tool arguments asked for (a simulated Opus in the tests) is never dispatched and that the host seam report is empty. CI (`.github/workflows/regression.yml`) runs it on each listed DSH version and can be triggered manually with any version; [verified versions](docs/verified-versions.md) describes how to record a result.
+The script uses its own temporary profile and leaves your desktop profile untouched; it does not read the global instructions and skills in `~/.agents` either. It checks native tool execution, nested delegation, request headers, and adapter dispatch, and asserts that the model the tool arguments asked for (a simulated Opus in the tests) is never dispatched and that the host seam report is empty. CI (`.github/workflows/regression.yml`) runs it on each listed DSH version and can be triggered manually with any version; [verified versions](docs/verified-versions.md) describes how to record a result.
 
 How it works, in brief:
 
@@ -184,12 +194,14 @@ More documentation: the [documentation index](docs/README.md), the [glossary](GL
 - Subagents take no part in plan switching and keep their own lock; their subagents inherit it.
 - Some external backends cannot guarantee which model actually runs, and subagents on those backends are refused. A damaged configuration or lock needs you to repair or confirm it; there is no automatic model fallback.
 - "Last admitted request" in the interface means the plugin let a request on that route through. It is not proof that the provider answered or billed.
+- The plugin takes over the plan review panel, so the sidebar plan preview button on DSH's native panel does not appear.
+- In DSH's Auto permission mode, auto-review requests carry no reasoning effort. For a subagent whose lock includes an effort, the plugin stops those review requests, so its tool calls are denied.
 
 ## Credits
 
 - Original design and the 0.1.x implementation: [lincong1987/dsh-model-switch](https://github.com/lincong1987/dsh-model-switch) (MIT).
 - [PR #1](https://github.com/Dalizi2026/dsh-model-dispatch/pull/1) identified the `startActivation` entry-point change; the native-entry tests for it are still in the suite.
-- The DSH 0.2.x adaptation (settings system, subagent projections, session model-selection APIs), plan-mode switching, session overrides, route validation, and the new interface were rewritten and extended in this repository.
+- The DSH 0.2.x and 0.3 adaptation (settings system, subagent projections, session model-selection APIs), plan-mode switching, session overrides, route validation, and the new interface were rewritten and extended in this repository.
 
 ## License
 

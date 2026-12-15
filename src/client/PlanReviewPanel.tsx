@@ -1,5 +1,7 @@
 /**
- * Plan review shows the original main model that execution will restore.
+ * Plan review shows the original main model that execution will restore, or
+ * that execution keeps the current model when the plan saved none (no
+ * planning model switched it).
  */
 
 import { useEffect, useMemo, useState } from 'react'
@@ -25,11 +27,17 @@ function tooltip(description: string | undefined): { title?: string } {
   return description === undefined ? {} : { title: description }
 }
 
+/** What the review says about the model execution runs on. */
+type ExecutionModel =
+  | { kind: 'loading' }
+  | { kind: 'restores'; label: string }
+  | { kind: 'keeps' }
+  | { kind: 'failed'; message: string }
+
 export function PlanReviewPanel({
   pending, review, access, t,
 }: PlanReviewPanelProps) {
-  const [mainLabel, setMainLabel] = useState<string | undefined>()
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [execution, setExecution] = useState<ExecutionModel>({ kind: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -41,15 +49,19 @@ export function PlanReviewPanel({
 
   useEffect(() => {
     let cancelled = false
-    setMainLabel(undefined)
-    setLoadError(null)
+    setExecution({ kind: 'loading' })
     void (async () => {
       const response = await fetch(PLAN_MAIN_MODELS_ROUTE, { credentials: 'same-origin', cache: 'no-store' })
       if (!response.ok) throw new Error(t('planMainLoadError'))
-      const result = await response.json() as { ok?: boolean; value?: Record<string, ModelSelectionConfig> }
-      if (!result.ok || !result.value) throw new Error(t('planMainLoadError'))
+      const result = await response.json().catch(() => ({})) as { ok?: boolean; value?: Record<string, ModelSelectionConfig> }
+      if (!result.ok || typeof result.value !== 'object' || result.value === null) throw new Error(t('planMainLoadError'))
       const main = result.value[pending.sessionId]
-      if (main === undefined) throw new Error(t('planMainLoadError'))
+      // A plan saves the main model only when it switched to a planning model;
+      // without one there is nothing to restore.
+      if (main === undefined) {
+        if (!cancelled) setExecution({ kind: 'keeps' })
+        return
+      }
       let label = main.model
       try {
         const catalog = await access.loadCatalog()
@@ -57,9 +69,9 @@ export function PlanReviewPanel({
         label = model?.name ?? label
       } catch { /* Stored route remains valid when catalog metadata is unavailable. */ }
       if (main.reasoningEffort !== undefined) label += ` · ${main.reasoningEffort}`
-      if (!cancelled) setMainLabel(label)
+      if (!cancelled) setExecution({ kind: 'restores', label })
     })().catch((cause: unknown) => {
-      if (!cancelled) setLoadError(cause instanceof Error ? cause.message : String(cause))
+      if (!cancelled) setExecution({ kind: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
     })
     return () => { cancelled = true }
   }, [pending.sessionId, access, t, attempt])
@@ -110,10 +122,16 @@ export function PlanReviewPanel({
                 {t('planDecline')}
               </Button>
             )}
-            <div className={css.planPicker} aria-label={t('planModelLabel')}>
-              {t('planModelLabel')}：{mainLabel ?? (loadError ? <span role="alert" title={loadError}>{t('planMainLoadError')}</span> : t('statusLoading'))}
-              {loadError && <Button variant="ghost" disabled={busy} onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Button>}
-            </div>
+            {execution.kind === 'keeps'
+              ? <div className={css.planPicker}>{t('planKeepsModel')}</div>
+              : (
+                <div className={css.planPicker} aria-label={t('planModelLabel')}>
+                  {t('planModelLabel')}：{execution.kind === 'restores'
+                    ? execution.label
+                    : execution.kind === 'failed' ? <span role="alert" title={execution.message}>{t('planMainLoadError')}</span> : t('statusLoading')}
+                  {execution.kind === 'failed' && <Button variant="ghost" disabled={busy} onClick={() => setAttempt(value => value + 1)}>{t('retry')}</Button>}
+                </div>
+              )}
             <Button
               variant="primary"
               {...tooltip(review.approve.description)}

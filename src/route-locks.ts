@@ -24,6 +24,8 @@ export interface LockStore {
   ready(): Promise<void>
   get(id: string): RouteLock | undefined
   set(lock: RouteLock): Promise<void>
+  /** Replace or remove a child's lock only while it still has the expected revision (none: no lock). */
+  replace(childId: string, lock: RouteLock | undefined, expected: string | undefined): Promise<void>
 }
 export class RouteLockStore implements LockStore {
   private values = new Map<string, RouteLock>()
@@ -38,11 +40,25 @@ export class RouteLockStore implements LockStore {
   async set(lock: RouteLock): Promise<void> {
     if (!validLock(lock, lock.childId)) throw new Error('Invalid child model lock')
     const detached = structuredClone(lock)
+    await this.write(values => {
+      if (values.has(detached.childId)) throw new Error('The child model is already locked; changing it requires a new child')
+      values.set(detached.childId, detached)
+    })
+  }
+  async replace(childId: string, lock: RouteLock | undefined, expected: string | undefined): Promise<void> {
+    if (lock !== undefined && !validLock(lock, childId)) throw new Error('Invalid child model lock')
+    const detached = lock === undefined ? undefined : structuredClone(lock)
+    await this.write(values => {
+      if (values.get(childId)?.revision !== expected) throw new Error('The child model lock changed concurrently; try again')
+      if (detached === undefined) values.delete(childId); else values.set(childId, detached)
+    })
+  }
+  /** One write at a time; memory changes only after the file does. */
+  private async write(change: (values: Map<string, RouteLock>) => void): Promise<void> {
     await this.ready()
     const operation = this.writing.then(async () => {
-      const existing = this.values.get(detached.childId)
-      if (existing) throw new Error('The child model is already locked; changing it requires a new child')
-      const next = new Map(this.values); next.set(detached.childId, detached)
+      const next = new Map(this.values)
+      change(next)
       await writeAtomicJson(this.path, { version: 1, locks: Object.fromEntries(next) })
       this.values = next
     })

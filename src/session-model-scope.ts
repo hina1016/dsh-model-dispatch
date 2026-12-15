@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
+import { patchMethod } from './method-patch.ts'
 
 export function installSessionModelScope(ctx: Context): void {
   ctx.inject(['sessionController', 'agentDefaultModel'], scope => {
@@ -21,12 +22,9 @@ export function installSessionModelScope(ctx: Context): void {
       const saveDefault: typeof save = next => sessionOnly.getStore() === true
         ? Promise.resolve()
         : save.call(defaults, next)
-      defaults.saveSelection = saveDefault
-      controller.selectModel = selectSession
-      return () => {
-        if (controller.selectModel === selectSession) controller.selectModel = select
-        if (defaults.saveSelection === saveDefault) defaults.saveSelection = save
-      }
+      const restoreSave = patchMethod(defaults, 'saveSelection', saveDefault)
+      const restoreSelect = patchMethod(controller, 'selectModel', selectSession)
+      return () => { restoreSelect(); restoreSave() }
     }, 'model-switch: session-only model changes')
   })
 }

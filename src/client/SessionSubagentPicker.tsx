@@ -1,10 +1,10 @@
 /** A clearly labelled child route with an explicit inheritance action. */
 import { useEffect, useSyncExternalStore } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ModelSelectionConfig } from '../shared.ts'
 import { resolveCustomSelection } from '../shared.ts'
-import { ModelPicker, type ModelCatalogAccess } from './ModelPicker.tsx'
+import { MenuPortalScope, ModelPicker, type ModelCatalogAccess } from './ModelPicker.tsx'
 import type { SessionOverrideStore } from './session-overrides-store.ts'
 import type { ConfigStore } from './config-store.ts'
 import type { RouteStatusStore } from './route-status-store.ts'
@@ -20,14 +20,17 @@ export interface SessionSubagentPickerInjected {
   access: ModelCatalogAccess
   t: (key: LocaleKey) => string
   locked?: boolean
-  available?: boolean
+  /** A subagent session: new delegations from it inherit its lock, so there is no route to pick. */
+  child?: boolean
 }
 export type SessionSubagentPickerProps = PropsRuntime<'conversation.input.right'> & Partial<SessionSubagentPickerInjected>
 export function SessionSubagentPicker(props: SessionSubagentPickerProps) {
   if (!props.overrides || !props.access || !props.t || !props.store || !props.routes) return null
-  return <SessionSubagentPickerLoaded {...props} overrides={props.overrides} store={props.store} routes={props.routes} access={props.access} t={props.t} />
+  return <MenuPortalScope standard={props}>
+    <SessionSubagentPickerLoaded {...props} overrides={props.overrides} store={props.store} routes={props.routes} access={props.access} t={props.t} />
+  </MenuPortalScope>
 }
-function SessionSubagentPickerLoaded({ sessionId, overrides, store, routes, access, t, useSessions, locked, available }: PropsRuntime<'conversation.input.right'> & Omit<SessionSubagentPickerInjected, 'sessionId'>) {
+function SessionSubagentPickerLoaded({ sessionId, overrides, store, routes, access, t, useSessions, locked, child }: PropsRuntime<'conversation.input.right'> & Omit<SessionSubagentPickerInjected, 'sessionId'>) {
   const routeSnap = useSyncExternalStore(routes.subscribe, () => routes.get(sessionId))
   useEffect(() => routes.watch(sessionId), [routes, sessionId])
   const snap = useSyncExternalStore(overrides.subscribe, overrides.getSnapshot)
@@ -39,7 +42,7 @@ function SessionSubagentPickerLoaded({ sessionId, overrides, store, routes, acce
     overrides.start()
     return () => { overrides.stop() }
   }, [overrides, subagent])
-  if (subagent || available === false) return null
+  if (subagent || child === true) return null
   const override = snap.value[sessionId]
   const defaultRoute = resolveCustomSelection(settings.value.subagent)
   // The chip shows the model new children will use. Without a session pick it

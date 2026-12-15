@@ -1,5 +1,7 @@
 /**
- * Plan review shows the original main model that execution will restore.
+ * Plan review shows the original main model that execution will restore, or
+ * that execution keeps the current model when the plan saved none (no
+ * planning model switched it).
  */
 import type { PlanReview, PendingQuestion } from '@deepseek-ai/dsh-client-ui-user-questions/client';
 import type { ModelCatalogAccess } from './ModelPicker.tsx';

@@ -1,0 +1,6 @@
+/* Two label/value rows under the native status line; the hover card supplies the surface and padding. */
+.details { display: flex; flex-direction: column; gap: 2px; margin: 6px 0 0; font-size: 12px; line-height: 18px; }
+.row { display: flex; gap: 8px; min-width: 0; }
+.row dt { flex: none; color: var(--dsw-alias-label-tertiary, #777784); }
+.row dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--dsw-alias-label-primary, #27272f); }
+.error { margin: 2px 0 0; overflow-wrap: anywhere; color: var(--dsw-alias-state-error-primary, #c0392b); }

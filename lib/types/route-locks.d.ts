@@ -5,6 +5,8 @@ export interface LockStore {
     ready(): Promise<void>;
     get(id: string): RouteLock | undefined;
     set(lock: RouteLock): Promise<void>;
+    /** Replace or remove a child's lock only while it still has the expected revision (none: no lock). */
+    replace(childId: string, lock: RouteLock | undefined, expected: string | undefined): Promise<void>;
 }
 export declare class RouteLockStore implements LockStore {
     private path;
@@ -15,5 +17,8 @@ export declare class RouteLockStore implements LockStore {
     ready(): Promise<void>;
     get(id: string): RouteLock | undefined;
     set(lock: RouteLock): Promise<void>;
+    replace(childId: string, lock: RouteLock | undefined, expected: string | undefined): Promise<void>;
+    /** One write at a time; memory changes only after the file does. */
+    private write;
     private load;
 }

@@ -1,5 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client';
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client';
 import { type ModelCatalogAccess } from './ModelPicker.tsx';
 import type { SessionOverrideStore } from './session-overrides-store.ts';
 import type { ConfigStore } from './config-store.ts';
@@ -13,7 +13,8 @@ export interface SessionSubagentPickerInjected {
     access: ModelCatalogAccess;
     t: (key: LocaleKey) => string;
     locked?: boolean;
-    available?: boolean;
+    /** A subagent session: new delegations from it inherit its lock, so there is no route to pick. */
+    child?: boolean;
 }
 export type SessionSubagentPickerProps = PropsRuntime<'conversation.input.right'> & Partial<SessionSubagentPickerInjected>;
 export declare function SessionSubagentPicker(props: SessionSubagentPickerProps): import("react").JSX.Element | null;

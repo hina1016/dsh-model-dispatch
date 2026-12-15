@@ -1,29 +1,36 @@
 /** Authenticated UI-only controls; model-facing tools never call confirmation. */
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { HOST_SEAMS_PATH, ROUTE_CONFIRM_PATH, ROUTE_STATUS_PATH } from './route-contract.ts'
 import { RouteEnforcer } from './route-enforcer.ts'
 import type { HostSeams } from './host-seams.ts'
 import { validSelection } from './route-locks.ts'
-export type HttpGate = (req: IncomingMessage) => number | undefined
-export function ownerGate(ctx: Context): HttpGate {
-  return req => {
-    const connection = ctx.get('connection') as { operator?: unknown; admit(req: IncomingMessage): { rejection?: number; peer?: { principal?: { kind: string } } } } | undefined
-    if (!connection || typeof connection.admit !== 'function') return 503
-    const admission = connection.admit(req)
-    if (admission.rejection) return admission.rejection
-    // New hosts admit scoped Peers too; authentication alone is not ownership.
-    // 0.2.0 has a single public operator identity instead of principals.
-    return admission.peer?.principal?.kind === 'owner' || (connection.operator !== undefined && admission.peer === connection.operator) ? undefined : 403
-  }
+/** The host seam owner-only routes depend on, named in their 503 refusal. */
+export const ROUTE_PEER_SEAM = 'webServer route handler peer'
+/**
+ * The web server authenticates a request before the route runs (`auth:
+ * 'required'`) and passes the admitted Peer as the handler's third argument.
+ * Routing state belongs to the owner alone: authentication is not ownership,
+ * so other principals get 403, and a handler called without a Peer means the
+ * host lacks the seam, so it fails closed with 503.
+ */
+export type OwnerCheck = (peer: unknown) => number | undefined
+export const ownerOnly: OwnerCheck = peer => {
+  if (typeof peer !== 'object' || peer === null) return 503
+  return (peer as { principal?: { kind?: unknown } }).principal?.kind === 'owner' ? undefined : 403
+}
+/** The 503 refusal body: names the missing seam instead of an anonymous error. */
+export function missingPeerError(): { message: string } {
+  return { message: `DSH is missing the host seam ${ROUTE_PEER_SEAM}; the request cannot be authorized` }
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(JSON.stringify(value))
 }
-/** Gate refusals; a 503 means the host lacks the authentication seam itself. */
+/** Owner-check refusals; a 503 means the host lacks the authentication seam itself. */
 function refuse(res: ServerResponse, status: number): void {
-  json(res, status, { ok: false, ...status === 503 ? { error: { message: 'DSH is missing the host seam connection.admit; the request cannot be authenticated' } } : {} })
+  json(res, status, { ok: false, ...status === 503 ? { error: missingPeerError() } : {} })
 }
 async function body(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = []; let length = 0
@@ -36,15 +43,14 @@ async function body(req: IncomingMessage): Promise<unknown> {
 }
 export function installRouteHttp(ctx: Context, authority: RouteEnforcer, seams: Pick<HostSeams, 'report'>): void {
   ctx.inject(['webServer'], scope => {
-    const gate = ownerGate(ctx)
-    scope.effect(() => scope.webServer.register({ kind: 'exact', path: ROUTE_STATUS_PATH, handler: async (req, res) => {
-      const denied = gate(req); if (denied) { refuse(res, denied); return }
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: ROUTE_STATUS_PATH, auth: 'required', handler: async (req, res, peer) => {
+      const denied = ownerOnly(peer); if (denied) { refuse(res, denied); return }
       if (req.method !== 'GET') { json(res, 405, { ok: false }); return }
       const id = new URL(req.url ?? '/', 'http://localhost').searchParams.get('sessionId') ?? ''
       json(res, 200, { ok: true, value: await authority.status(id) })
     } }), 'model-switch: protected route status')
-    scope.effect(() => scope.webServer.register({ kind: 'exact', path: ROUTE_CONFIRM_PATH, handler: async (req, res) => {
-      const denied = gate(req); if (denied) { refuse(res, denied); return }
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: ROUTE_CONFIRM_PATH, auth: 'required', handler: async (req, res, peer) => {
+      const denied = ownerOnly(peer); if (denied) { refuse(res, denied); return }
       if (req.method !== 'POST') { json(res, 405, { ok: false }); return }
       try {
         const data = await body(req) as { parentId?: unknown; childId?: unknown; selection?: unknown }
@@ -53,8 +59,8 @@ export function installRouteHttp(ctx: Context, authority: RouteEnforcer, seams: 
         json(res, 200, { ok: true, value: await authority.status(data.childId) })
       } catch (cause) { json(res, 409, { ok: false, error: { message: cause instanceof Error ? cause.message : String(cause) } }) }
     } }), 'model-switch: owner-confirmed historical route')
-    scope.effect(() => scope.webServer.register({ kind: 'exact', path: HOST_SEAMS_PATH, handler: (req, res) => {
-      const denied = gate(req); if (denied) { refuse(res, denied); return }
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: HOST_SEAMS_PATH, auth: 'required', handler: (req, res, peer) => {
+      const denied = ownerOnly(peer); if (denied) { refuse(res, denied); return }
       if (req.method !== 'GET') { json(res, 405, { ok: false }); return }
       json(res, 200, { ok: true, value: seams.report() })
     } }), 'model-switch: host seam report')

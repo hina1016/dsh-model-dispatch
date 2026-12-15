@@ -1,7 +1,7 @@
 /**
  * Browser mirror of the host `model-switch` settings namespace.
  *
- * DSH 0.2.x serves plugin namespaces through the `configForms` service
+ * The host serves plugin namespaces through the `configForms` service
  * (dsh-client-ui-settings); this store is a stable snapshot wrapper over the
  * namespace's `ConfigForm` controller.
  */

@@ -1,20 +1,22 @@
 /** Three settings rows, with only the scope needed to choose a model. */
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { resolveCustomSelection, type RouteSwitchConfig } from '../shared.ts'
 import { ConfigStore, MainModelStore } from './config-store.ts'
-import { ModelPicker, type ModelCatalogAccess } from './ModelPicker.tsx'
+import { MenuPortalScope, ModelPicker, type ModelCatalogAccess } from './ModelPicker.tsx'
 import type { LocaleKey } from './locales.ts'
 import { SeamNotice, type UiCapabilityReport } from './SeamNotice.tsx'
 import css from './styles.module.css'
 
+/** Degraded capabilities, and why the host's part could not be read. */
+export interface SeamCheck { reports: UiCapabilityReport[]; error?: string }
 export interface SettingsInjected {
   store: ConfigStore
   mainStore: MainModelStore
   access: ModelCatalogAccess
   t: (key: LocaleKey) => string
   /** Degraded capabilities, read once each time the section opens. */
-  seams: () => Promise<UiCapabilityReport[]>
+  seams: () => Promise<SeamCheck>
 }
 export type SettingsSectionProps = PropsRuntime<'settings.section'> & Partial<SettingsInjected>
 
@@ -48,14 +50,16 @@ function RouteRow({ title, hint, route, save, access, t, busy }: {
 
 export function SettingsSection(props: SettingsSectionProps) {
   if (!props.store || !props.mainStore || !props.access || !props.t || !props.seams) return null
-  return <SettingsSectionLoaded store={props.store} mainStore={props.mainStore} access={props.access} t={props.t} seams={props.seams} />
+  return <MenuPortalScope standard={props}>
+    <SettingsSectionLoaded store={props.store} mainStore={props.mainStore} access={props.access} t={props.t} seams={props.seams} />
+  </MenuPortalScope>
 }
 
-function useSeamReport(load: () => Promise<UiCapabilityReport[]>): { reports?: UiCapabilityReport[]; error?: string } {
-  const [result, setResult] = useState<{ reports?: UiCapabilityReport[]; error?: string }>({})
+function useSeamReport(load: () => Promise<SeamCheck>): Partial<SeamCheck> {
+  const [result, setResult] = useState<Partial<SeamCheck>>({})
   useEffect(() => {
     let live = true
-    load().then(reports => { if (live) setResult({ reports }) },
+    load().then(check => { if (live) setResult(check) },
       cause => { if (live) setResult({ error: cause instanceof Error ? cause.message : String(cause) }) })
     return () => { live = false }
   }, [load])

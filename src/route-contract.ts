@@ -2,9 +2,11 @@
 import type { ModelSelectionConfig } from './shared.ts'
 export const ROUTE_STATUS_PATH = '/_dsh/model-switch/route-status'
 export const ROUTE_CONFIRM_PATH = '/_dsh/model-switch/confirm-child-route'
+/** Browser-facing per-session subagent-model override map. */
+export const SESSION_OVERRIDES_ROUTE = '/_dsh/model-switch/session-overrides'
 export const HOST_SEAMS_PATH = '/_dsh/model-switch/host-seams'
 export const ROUTE_POLICY_VERSION = 1
-export const PLUGIN_VERSION = '1.3.2'
+export const PLUGIN_VERSION = '1.4.0'
 export type RouteSource = 'session' | 'default' | 'follow-main' | 'inherited-lock' | 'user-confirmed'
 /** Host-side capabilities; each UI entry degrades on its own in the client. */
 export type CapabilityId = 'model-lock' | 'plan-switch'

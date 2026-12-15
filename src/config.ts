@@ -28,10 +28,10 @@ const RouteSchema: z<RouteSwitchConfig> = z.object({
 /**
  * Schemastery schema for the settings section / composition entry.
  *
- * DSH 0.2.x serves and mutates plugin settings exclusively through
- * `volatile`-marked fields of the plugin's Config schema (dsh-settings refuses
- * writes to entries without them), so both routes are volatile: settings-UI
- * edits apply live without restarting the plugin.
+ * The host serves and mutates plugin settings only through `volatile`-marked
+ * fields of the plugin's Config schema (dsh-settings refuses writes to entries
+ * without them), so both routes are volatile: settings-UI edits apply live
+ * without restarting the plugin.
  */
 export const ConfigSchema = z.object({
   subagent: RouteSchema.default({ mode: 'follow-main' }).volatile(),

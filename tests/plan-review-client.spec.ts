@@ -43,3 +43,30 @@ describe('plan review original model loading', () => {
     expect(text(tree!)).toContain('new-main'); expect(text(tree!)).not.toContain('old-main')
   })
 })
+
+describe('plan review without a saved main model', () => {
+  const alerts = (tree: ReactTestRenderer) => tree.root.findAll(node => node.props.role === 'alert')
+  const retries = (tree: ReactTestRenderer) => tree.root.findAllByType('button').filter(node => node.children.includes('Retry'))
+  it('says execution keeps the current model, with no alert and no retry', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, value: { other: { provider: 'droid', model: 'sonnet' } } }))))
+    await act(async () => { tree = create(React.createElement(PlanReviewPanel, props as never)) })
+    expect(text(tree!)).toContain('Execution keeps the current model')
+    expect(text(tree!)).not.toContain('Execution restores main model'); expect(text(tree!)).not.toContain('Could not load the original main model')
+    expect(text(tree!)).not.toContain('Loading…')
+    expect(alerts(tree!)).toEqual([]); expect(retries(tree!)).toEqual([])
+  })
+  for (const [failure, response] of [
+    ['an HTTP error', () => new Response(JSON.stringify({ ok: false, error: { message: 'Cannot load the saved pre-plan model' } }), { status: 503 })],
+    ['a body that is not JSON', () => new Response('<html>')],
+    ['ok:false', () => new Response(JSON.stringify({ ok: false }))],
+    ['a value of another shape', () => new Response(JSON.stringify({ ok: true, value: 'none' }))],
+  ] as const) {
+    it(`keeps the load error and its retry for ${failure}`, async () => {
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => response()))
+      await act(async () => { tree = create(React.createElement(PlanReviewPanel, props as never)) })
+      expect(text(tree!)).toContain('Could not load the original main model')
+      expect(text(tree!)).not.toContain('Execution keeps the current model')
+      expect(alerts(tree!)).toHaveLength(1); expect(retries(tree!)).toHaveLength(1)
+    })
+  }
+})

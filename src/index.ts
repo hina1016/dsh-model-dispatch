@@ -4,29 +4,18 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
-import {
-  ConfigSchema,
-  MODEL_SWITCH_SETTINGS_NAMESPACE,
-  readRoute,
-  resolveCustomSelection,
-} from './config.ts'
+import { ConfigSchema, MODEL_SWITCH_SETTINGS_NAMESPACE } from './config.ts'
 import type { Config as ModelSwitchConfig, ModelSelectionConfig } from './shared.ts'
-import {
-  effortFromSelection,
-  installSessionLabelTracking,
-  installSessionLabelsHttp,
-  SessionLabelRegistry,
-} from './session-labels.ts'
 import { installSessionOverridesHttp, SessionOverrideStore } from './session-overrides.ts'
 import { installPlanMainsHttp } from './plan-main-http.ts'
-import { installPlanModelSwitch } from './plan-model.ts'
+import { installPlanModelSwitch, PLAN_MAINS_FILE, PLAN_MAINS_LOAD_ERRORS } from './plan-model.ts'
 import { installSessionModelScope } from './session-model-scope.ts'
 import { modelRouteResolver } from './model-route.ts'
 import { installSubagentRouting } from './subagent-routing.ts'
 import { assertCatalogRoute, installSubagentCatalog } from './subagent-catalog.ts'
 import { RouteLockStore } from './route-locks.ts'
 import { RouteEnforcer } from './route-enforcer.ts'
-import { installRouteHttp, ownerGate } from './route-http.ts'
+import { installRouteHttp, ownerOnly } from './route-http.ts'
 import { HostSeams } from './host-seams.ts'
 
 export {
@@ -34,9 +23,7 @@ export {
 } from './shared.ts'
 export type { Config as ModelSwitchConfig } from './shared.ts'
 export { ConfigSchema, MODEL_SWITCH_SETTINGS_NAMESPACE }
-export { SESSION_LABELS_ROUTE } from './label.ts'
 export { SESSION_OVERRIDES_ROUTE } from './session-overrides.ts'
-export { formatModelLabel, formatContextWindow } from './label.ts'
 
 /** Schemastery Config export expected by DSH plugin loaders. */
 export const Config = ConfigSchema
@@ -48,8 +35,8 @@ export const name = 'model-switch'
 /**
  * Wrap subagent start paths with model routes from live plugin config.
  *
- * DSH 0.2.x: settings persistence lives in the plugin's Config schema
- * (volatile fields in the profile entry); the resolved values arrive as
+ * Settings persistence lives in the plugin's Config schema (volatile
+ * fields in the profile entry); the resolved values arrive as
  * self-updating volatile references, so `current()` reads them lazily at
  * each call instead of tracking a separate settings source.
  *
@@ -62,12 +49,6 @@ export const name = 'model-switch'
 export async function apply(ctx: Context, config: ModelSwitchConfig = {}): Promise<void> {
   const current = (): ModelSwitchConfig => config
   installSessionModelScope(ctx)
-
-  const labels = new SessionLabelRegistry()
-  installSessionLabelsHttp(ctx, labels)
-  installSessionLabelTracking(ctx, labels, () => (
-    effortFromSelection(resolveCustomSelection(readRoute(current().subagent)))
-  ))
 
   const overrides = new SessionOverrideStore()
   const resolver = modelRouteResolver(ctx)
@@ -83,10 +64,12 @@ export async function apply(ctx: Context, config: ModelSwitchConfig = {}): Promi
   installSubagentRouting(ctx, authority)
   installSubagentCatalog(ctx, authority)
   installRouteHttp(ctx, authority, seams)
-  installSessionOverridesHttp(ctx, overrides, async route => { await admit(route) }, ownerGate(ctx))
-  const planMains = new SessionOverrideStore('plan-main-models.json')
+  installSessionOverridesHttp(ctx, overrides, async route => { await admit(route) }, ownerOnly)
+  // A load failure names the plan recovery file, and a fixed or removed file
+  // takes effect at the next request.
+  const planMains = new SessionOverrideStore(PLAN_MAINS_FILE, { errors: PLAN_MAINS_LOAD_ERRORS, retryFailedLoad: true })
   // Keep plan storage failures visible at the request boundary, too.
-  installPlanMainsHttp(ctx, planMains)
+  installPlanMainsHttp(ctx, planMains, ownerOnly)
   installPlanModelSwitch(ctx, current, planMains, seams)
   await authority.initialize()
   try {

@@ -8,12 +8,19 @@ dsh-model-dispatch 的全部说明文档都从这里找。第一次接触这个�
 |---|---|
 | 插件怎么装、怎么用、常见问题 | [README](../README.zh.md) |
 | 子代理用哪个模型、为什么换不掉 | [1.2.0 路由锁定](releases/1.2.0-route-locking.md)，补充规则见 [1.2.2](releases/1.2.2-fixes.md) |
-| DSH 升级后出现“功能已降级”是什么意思 | [1.3.0 宿主接缝](releases/1.3.0-host-seams.md) |
-| DSH 0.2.2 上子代理启动报错，或子代理目录看不见 | [1.3.1](releases/1.3.1-dsh-0.2.2-fixes.md) |
-| 插件菜单里找不到“智能体团队协作”开关 | [1.3.2 原生模型附加选项](releases/1.3.2-native-model-options.md) |
+| 怎么给已经在跑的子代理换模型 | [1.4.0 模型锁](releases/1.4.0-dsh-0.3.0-seams.md#模型锁) |
+| 给子代理换了上下文更小的模型后报 `MODEL_SWITCH_COMPACTION_FAILED`，或子代理的压缩被拦下 | [1.4.0 模型锁](releases/1.4.0-dsh-0.3.0-seams.md#模型锁)，仍失败时见[已知限制](releases/1.4.0-dsh-0.3.0-seams.md#已知限制) |
+| DSH 升级后出现“功能已降级”是什么意思 | [1.3.0 宿主接缝](releases/1.3.0-host-seams.md)，DSH 0.3 的接缝对照见 [1.4.0](releases/1.4.0-dsh-0.3.0-seams.md#宿主接缝对照) |
+| 还在用 DSH 0.2.x，该装哪个版本 | [1.4.0 升级须知](releases/1.4.0-dsh-0.3.0-seams.md#升级须知) |
+| Auto 模式下子代理的工具调用全被拒绝 | [1.4.0 已知限制](releases/1.4.0-dsh-0.3.0-seams.md#已知限制) |
+| 菜单里的“智能体团队协作”在哪 | [1.4.0 用法上的变化](releases/1.4.0-dsh-0.3.0-seams.md#用法上的变化) |
+| DSH 日志里有 `sessionProjections.stateOf(session, "plan") is deprecated` 之类的警告 | [1.4.0 计划自动换模](releases/1.4.0-dsh-0.3.0-seams.md#计划自动换模)：1.4.0 不再这样读；装的还是 1.3.x 时见[升级须知](releases/1.4.0-dsh-0.3.0-seams.md#升级须知) |
+| PTC 预设下批准计划后，第一步还在用计划模型 | [1.4.0 计划自动换模](releases/1.4.0-dsh-0.3.0-seams.md#计划自动换模) |
+| 退出计划时主模型不可用，或恢复记录损坏 | [1.4.0 计划自动换模](releases/1.4.0-dsh-0.3.0-seams.md#计划自动换模) |
+| 停用插件后，子代理和会话模型仍按插件的规则走 | [1.4.0 停用与重载](releases/1.4.0-dsh-0.3.0-seams.md#停用与重载) |
 | 为什么不按 DSH 版本号限制安装 | [ADR 0001](adr/0001-host-seams-not-versions.md) |
 | 哪些 DSH 版本跑通过完整测试，怎么补一条记录 | [已验证版本](verified-versions.md) |
-| 模型菜单的收藏、最近使用、思考强度怎么算 | [收藏模型与思考强度](favorite-efforts.md) |
+| 模型菜单的模型行什么时候多一行、搜索怎么匹配，收藏、最近使用、思考强度怎么算 | [收藏模型与思考强度](favorite-efforts.md) |
 | “宿主接缝”“能力”“降级”这些词的含义 | [GLOSSARY.md](../GLOSSARY.md) |
 
 ## 目录结构
@@ -36,7 +43,7 @@ docs/
 
 | 文档 | 内容 |
 |---|---|
-| [收藏模型与思考强度](favorite-efforts.md) | 模型菜单的收藏、最近使用、起始强度、失效强度、存储与迁移 |
+| [收藏模型与思考强度](favorite-efforts.md) | 模型菜单的模型行与搜索、收藏、最近使用、起始强度、失效强度、存储与迁移 |
 | [已验证版本](verified-versions.md) | 跑通完整契约测试的 DSH 版本，以及新增记录的步骤。版本号只记在这里 |
 
 ## 架构决策
@@ -51,8 +58,9 @@ docs/
 
 | 版本 | 日期 | 验证宿主 | 主题 | 状态 |
 |---|---|---|---|---|
-| [1.3.2](releases/1.3.2-native-model-options.md) | 2026-11-23 | DSH Desktop | 恢复原生智能体团队协作开关和说明 | 现行 |
-| [1.3.1](releases/1.3.1-dsh-0.2.2-fixes.md) | 2026-11-16 | DSH 0.2.2-rc.1、0.2.2-rc.3 | 修复 0.2.2-rc.3 上子代理无法启动；修复会话头部的子代理目录被裁切 | 现行 |
+| [1.4.0](releases/1.4.0-dsh-0.3.0-seams.md) | 2026-12-15 | DSH 0.3.0-rc.1、0.3.0-rc.2 | 适配 DSH 0.3 的模型选择和委派，支持在子代理会话中换模型，修复计划恢复失败后的重试，接入原生团队协作详情页 | 现行 |
+| [1.3.2](releases/1.3.2-native-model-options.md) | 2026-11-23 | DSH Desktop | 恢复原生智能体团队协作开关和说明 | 历史 |
+| [1.3.1](releases/1.3.1-dsh-0.2.2-fixes.md) | 2026-11-16 | DSH 0.2.2-rc.1、0.2.2-rc.3 | 修复 0.2.2-rc.3 上子代理无法启动；修复会话头部的子代理目录被裁切 | 历史 |
 | [1.3.0](releases/1.3.0-host-seams.md) | 2026-11-07 | DSH 0.2.1-rc.5、0.2.2-rc.1 | 按宿主接缝运行；能力降级与提示；适配 0.2.2 的步骤时序 | 现行 |
 | [1.2.3](releases/1.2.3-compatibility.md) | 2026-11-04 | DSH 0.2.1-rc.5 | 开发依赖与类型对齐 rc.5 | 历史 |
 | [1.2.2](releases/1.2.2-fixes.md) | 2026-10-29 | DSH 0.2.1-rc.3 | 子代理压缩请求、路由状态显示、计划恢复的修复 | 现行 |

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { SessionController } from '@deepseek-ai/dsh-api-session-controller'
-// Pin this compatibility check to the actual rc.2 native command implementation.
+// Pin this compatibility check to the actual native command implementation.
 import { SessionCommandController } from '../node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/commands.js'
 import { installSessionModelScope } from '../src/session-model-scope.ts'
 import { HostSeams } from '../src/host-seams.ts'
@@ -23,20 +24,18 @@ function setup() {
   const nativeContext = {
     agentDefaultModel: defaults,
     llm: {
-      listProviders: () => [{ id: 'p' }],
-      listModels: async () => [{ id: 'default' }, { id: 'a' }, { id: 'b' }],
+      isModelInCatalog: async (provider: string, model: string) => provider === 'p' && ['default', 'a', 'b'].includes(model),
       resolveCallConfig: (next: ModelSelectionConfig) => admit(next),
     },
     logger: { warn: vi.fn() },
   }
   const agents = {
-    resolveAgent: async (id: string) => ({ agent: { id } }),
+    resolveAgent: async (id: string) => ({ agent: { id, model: { select(next: ModelSelectionConfig) { selections.set(id, next) } } } }),
     serializeImageAdmission(agent: { id: string }, operation: () => Promise<unknown>) {
       const result = (chains.get(agent.id) ?? Promise.resolve()).then(operation)
       chains.set(agent.id, result.catch(() => {}))
       return result
     },
-    selectForNextRequest(agent: { id: string }, next: ModelSelectionConfig) { selections.set(agent.id, next) },
   }
   const commands = new SessionCommandController(nativeContext as never, agents as never, '.')
   const controller = Object.assign(Object.create(SessionController.prototype), { commands }) as SessionController
@@ -90,6 +89,30 @@ describe('configured defaults independent from native session selections', () =>
     await h.pick('s1', 'a')
     expect(h.defaults.currentSelection().model).toBe('a')
     expect(h.saveSelection).toHaveBeenCalledTimes(1)
+  })
+  it('takes both wrappers off real cordis services on unload, so the native default save runs again', async () => {
+    // Host services are cordis Services, whose proxy shadows each method read.
+    const root = new Context()
+    const saved: unknown[] = []
+    class Defaults extends Service { async saveSelection(next: unknown) { saved.push(next) } }
+    class Controller extends Service {
+      async selectModel(request: Record<string, unknown>) { await (this.ctx.get('agentDefaultModel') as Defaults).saveSelection(request) }
+    }
+    new Defaults(root, 'agentDefaultModel'); new Controller(root, 'sessionController')
+    const controller = root.get('sessionController') as Controller, defaults = root.get('agentDefaultModel') as Defaults
+    const load = async () => { const fiber = root.plugin({ name: 'model-switch', apply: (ctx: Context) => installSessionModelScope(ctx) }); await fiber; return fiber }
+    const first = await load()
+    await controller.selectModel({ sessionId: 's1', provider: 'p', model: 'a' })
+    expect(saved).toEqual([])
+    await first.dispose()
+    for (const [service, key] of [[controller, 'selectModel'], [defaults, 'saveSelection']] as const) expect(Object.getOwnPropertyDescriptor(service, key)).toBeUndefined()
+    await controller.selectModel({ sessionId: 's1', provider: 'p', model: 'b' })
+    expect(saved).toEqual([{ sessionId: 's1', provider: 'p', model: 'b' }])
+    // A reload wraps each method once again.
+    const second = await load()
+    await controller.selectModel({ sessionId: 's1', provider: 'p', model: 'c' })
+    expect(saved).toHaveLength(1)
+    await second.dispose()
   })
   it('installs nothing when the host has no default saver, so plan switching reports the gap and stays off', () => {
     const controller = { selectModel() {} }; const select = controller.selectModel; const defaults = {}

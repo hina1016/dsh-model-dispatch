@@ -2,7 +2,7 @@
 import type { CapabilityId, CapabilityReport } from '../route-contract.ts';
 import type { LocaleKey } from './locales.ts';
 /** Host capabilities plus UI entries the client checks itself. */
-export type UiCapability = CapabilityId | 'chat-controls' | 'subagent-catalog';
+export type UiCapability = CapabilityId | 'chat-controls' | 'child-model' | 'native-options';
 export interface UiCapabilityReport extends Omit<CapabilityReport, 'capability'> {
     capability: UiCapability;
 }

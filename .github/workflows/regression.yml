@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       dsh_version:
-        description: 'Verify one DSH version (for example 0.2.3-rc.1); empty runs the listed verified versions'
+        description: 'Verify one DSH version (for example 0.3.1-rc.1); empty runs the listed verified versions'
         required: false
         type: string
 permissions:
@@ -32,14 +32,16 @@ jobs:
         if: runner.os == 'Linux'
         run: git diff --exit-code -- lib
       - run: npm pack --ignore-scripts
-  # Version evidence, never an install condition: a passing run with an empty
-  # host seam report adds the version to docs/verified-versions.md.
+  # Version evidence, never an install condition: a run in which the initial,
+  # resume and historical phases all pass is what docs/verified-versions.md
+  # records as a verified version. The phases share one DSH home, and the
+  # later two read the initial phase's report.
   native-host:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
-        dsh: ${{ fromJSON(inputs.dsh_version && format('["{0}"]', inputs.dsh_version) || '["0.2.1-rc.3","0.2.1-rc.5","0.2.2-rc.1","0.2.2-rc.3"]') }}
+        dsh: ${{ fromJSON(inputs.dsh_version && format('["{0}"]', inputs.dsh_version) || '["0.3.0-rc.1","0.3.0-rc.2"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,10 +53,33 @@ jobs:
       - run: npm run build
       - name: Install official isolated DSH runtime
         run: npm install --prefix .native-host --no-audit --no-fund --ignore-scripts @deepseek-ai/dsh@${{ matrix.dsh }} @deepseek-ai/dsh-web-app@${{ matrix.dsh }}
-      - name: Native host regressions (mock adapters, no paid requests)
-        run: node --input-type=module -e "import path from 'node:path'; process.env.DSH_TEST_MODULE_ROOT = path.resolve('.native-host/node_modules'); process.env.DSH_TEST_REPORT = path.resolve('native-host-report.json'); await import('./scripts/verify-host.mjs');"
+      # Mock adapters only: a request for any other provider is refused and counted.
+      - name: Native host, initial phase
+        id: initial
+        env:
+          DSH_TEST_HOME: ${{ runner.temp }}/dsh-route-home
+          DSH_TEST_REPORT: ${{ runner.temp }}/native-host-initial.json
+        run: node --input-type=module -e "import path from 'node:path'; process.env.DSH_TEST_MODULE_ROOT = path.resolve('.native-host/node_modules'); await import('./scripts/verify-host.mjs');"
+      - name: Native host, resume phase (a new process on the same home)
+        env:
+          DSH_TEST_HOME: ${{ runner.temp }}/dsh-route-home
+          DSH_TEST_PHASE: resume
+          DSH_TEST_PREVIOUS_REPORT: ${{ runner.temp }}/native-host-initial.json
+          DSH_TEST_REPORT: ${{ runner.temp }}/native-host-resume.json
+        run: node --input-type=module -e "import path from 'node:path'; process.env.DSH_TEST_MODULE_ROOT = path.resolve('.native-host/node_modules'); await import('./scripts/verify-host.mjs');"
+      - name: Native host, historical phase
+        if: ${{ !cancelled() && steps.initial.outcome == 'success' }}
+        env:
+          DSH_TEST_HOME: ${{ runner.temp }}/dsh-route-home
+          DSH_TEST_PHASE: historical
+          DSH_TEST_PREVIOUS_REPORT: ${{ runner.temp }}/native-host-initial.json
+          DSH_TEST_REPORT: ${{ runner.temp }}/native-host-historical.json
+        run: node --input-type=module -e "import path from 'node:path'; process.env.DSH_TEST_MODULE_ROOT = path.resolve('.native-host/node_modules'); await import('./scripts/verify-host.mjs');"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-host-${{ matrix.os }}-${{ matrix.dsh }}
-          path: native-host-report.json
+          path: |
+            ${{ runner.temp }}/native-host-initial.json
+            ${{ runner.temp }}/native-host-resume.json
+            ${{ runner.temp }}/native-host-historical.json

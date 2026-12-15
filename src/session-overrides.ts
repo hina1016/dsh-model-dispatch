@@ -12,21 +12,52 @@ import { writeAtomicJson } from './atomic-json.ts'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { SESSION_OVERRIDES_ROUTE } from './label.ts'
+import { SESSION_OVERRIDES_ROUTE } from './route-contract.ts'
 import type { ModelSelectionConfig } from './shared.ts'
 import type { RouteValidator } from './model-route.ts'
-import type { HttpGate } from './route-http.ts'
+import { missingPeerError, type OwnerCheck } from './route-http.ts'
 
 export { SESSION_OVERRIDES_ROUTE }
 
-/** In-memory + on-disk map of sessionId → subagent selection. */
+/**
+ * How one use of the store words a file it cannot load: what the file is,
+ * what the failure blocks and what to do. `path` is the file's full path.
+ */
+export interface StoreLoadErrors {
+  /** The file exists but cannot be read. Without it the read error itself is thrown. */
+  unreadable?(path: string, cause: unknown): Error
+  /** The file is not JSON. */
+  corrupt(path: string, cause: unknown): Error
+  /** The JSON is not an object of session IDs to selections; `session` names the entry at fault. */
+  invalid(path: string, session?: string): Error
+}
+
+export interface StoreOptions {
+  /** Defaults to the subagent selections' wording. */
+  errors?: StoreLoadErrors
+  /** Load the file again at the next read after a failed load, so a fixed or removed file takes effect without a restart. */
+  retryFailedLoad?: boolean
+}
+
+/** The subagent model selections feed every delegation. */
+const SELECTION_LOAD_ERRORS: StoreLoadErrors = {
+  corrupt: (_path, cause) => new Error('Session model selections are corrupt; delegation is blocked', { cause }),
+  invalid: (_path, session) => new Error(session === undefined ? 'Invalid session model selections' : 'Invalid saved model selection for session ' + session),
+}
+
+/** In-memory + on-disk map of sessionId → model selection, one file per use. */
 export class SessionOverrideStore {
   private readonly values = new Map<string, ModelSelectionConfig>()
   private readonly path: string
+  private readonly errors: StoreLoadErrors
+  private readonly retryFailedLoad: boolean
 
-  constructor(filename = 'session-overrides.json') {
+  constructor(filename = 'session-overrides.json', options: StoreOptions = {}) {
     this.path = join(resolveDshHome(), 'storages', 'model-switch', filename)
+    this.errors = options.errors ?? SELECTION_LOAD_ERRORS
+    this.retryFailedLoad = options.retryFailedLoad === true
   }
   private loading: Promise<void> | undefined
   private writing = Promise.resolve()
@@ -42,7 +73,12 @@ export class SessionOverrideStore {
 
   /** Both host activation and HTTP reads wait for this shared initialization. */
   ready(): Promise<void> {
-    return this.loading ??= this.load()
+    if (this.loading === undefined) {
+      const loading = this.load()
+      this.loading = loading
+      if (this.retryFailedLoad) loading.catch(() => { if (this.loading === loading) this.loading = undefined })
+    }
+    return this.loading
   }
 
   async set(sessionId: string, selection: ModelSelectionConfig | undefined): Promise<void> {
@@ -69,17 +105,18 @@ export class SessionOverrideStore {
       text = await readFile(this.path, 'utf8')
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw cause
+      throw this.errors.unreadable?.(this.path, cause) ?? cause
     }
     let raw: unknown
-    try { raw = JSON.parse(text) } catch (cause) { throw new Error('Session model selections are corrupt; delegation is blocked', { cause }) }
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid session model selections')
-    if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
-      for (const [id, value] of Object.entries(raw)) {
-        if (!isSelection(value)) throw new Error('Invalid saved model selection for session ' + id)
-        this.values.set(id, value)
-      }
+    try { raw = JSON.parse(text) } catch (cause) { throw this.errors.corrupt(this.path, cause) }
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw this.errors.invalid(this.path)
+    // Memory takes the file only once all of it is valid.
+    const loaded = new Map<string, ModelSelectionConfig>()
+    for (const [id, value] of Object.entries(raw)) {
+      if (!isSelection(value)) throw this.errors.invalid(this.path, id)
+      loaded.set(id, value)
     }
+    for (const [id, value] of loaded) this.values.set(id, value)
   }
 
   private async writeOnce(value: Record<string, ModelSelectionConfig>): Promise<void> {
@@ -101,7 +138,8 @@ interface WebRouteHost {
   register(route: {
     kind: 'exact' | 'prefix'
     path: string
-    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+    auth?: 'required'
+    handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => void | Promise<void>
   }): () => void
 }
 
@@ -129,7 +167,7 @@ function readBody(req: IncomingMessage): Promise<string> {
  * @param ctx - host context.
  * @param store - override map.
  */
-export function installSessionOverridesHttp(ctx: Context, store: SessionOverrideStore, validate?: RouteValidator, gate?: HttpGate): void {
+export function installSessionOverridesHttp(ctx: Context, store: SessionOverrideStore, validate?: RouteValidator, gate?: OwnerCheck): void {
   let registered = false
   const mount = (web: WebRouteHost): void => {
     if (registered) return
@@ -137,9 +175,10 @@ export function installSessionOverridesHttp(ctx: Context, store: SessionOverride
     ctx.effect(() => web.register({
       kind: 'exact',
       path: SESSION_OVERRIDES_ROUTE,
-      handler: async (req: IncomingMessage, res: ServerResponse) => {
-        const denied = gate?.(req)
-        if (denied) { json(res, denied, { ok: false, error: { message: 'Owner authentication required' } }); return }
+      auth: 'required',
+      handler: async (req: IncomingMessage, res: ServerResponse, peer?: unknown) => {
+        const denied = gate?.(peer)
+        if (denied) { json(res, denied, { ok: false, error: denied === 503 ? missingPeerError() : { message: 'Owner authentication required' } }); return }
         if (req.method === 'GET') {
           try {
             await store.ready()

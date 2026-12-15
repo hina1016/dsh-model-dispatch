@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import { SessionOverrideStore, installSessionOverridesHttp } from '../src/session-overrides.ts'
+import { PLAN_MAINS_FILE, PLAN_MAINS_LOAD_ERRORS } from '../src/plan-model.ts'
 import type { RouteValidator } from '../src/model-route.ts'
 const oldHome = process.env.DSH_HOME
 afterEach(() => { if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome })
@@ -91,5 +92,68 @@ describe('session overrides through the activation/HTTP lifecycle', () => {
     await expect(store.ready()).rejects.toThrow('Invalid saved model selection')
     await expect(store.set('other', { provider: 'p', model: 'other' })).rejects.toThrow()
     expect(JSON.parse(await readFile(join(dir, 'session-overrides.json'), 'utf8')).bad).toEqual({ model: 5 })
+  })
+})
+
+describe('each use of the store words a file it cannot load', () => {
+  /** A fresh DSH home whose model-switch storage holds `text` under `name`, or a directory there when `text` is undefined. */
+  async function storage(name: string, text: string | undefined) {
+    const { home } = await setup()
+    const dir = join(home, 'storages', 'model-switch'); await mkdir(dir, { recursive: true })
+    const file = join(dir, name)
+    if (text === undefined) await mkdir(file); else await writeFile(file, text)
+    return file
+  }
+  const plans = () => new SessionOverrideStore(PLAN_MAINS_FILE, { errors: PLAN_MAINS_LOAD_ERRORS, retryFailedLoad: true })
+  const blocked = 'Requests in main sessions are blocked until the file is fixed or removed. Removing it drops the pre-plan models saved for plans in progress: such a plan then restores the model its session log recorded when the plan began, or keeps its current model where the log has none.'
+  it('names the plan recovery file with its full path, what it blocks and what removing it costs', async () => {
+    for (const [text, problem] of [
+      ['{corrupt', 'is not valid JSON: Expected property name'],
+      ['[]', 'is not an object of session IDs to saved models'],
+      ['null', 'is not an object of session IDs to saved models'],
+      [JSON.stringify({ s1: { provider: 'droid', model: 'sonnet' }, s2: { model: 5 } }), 'holds an invalid saved model for session s2'],
+    ] as const) {
+      const file = await storage(PLAN_MAINS_FILE, text)
+      const failure = await plans().ready().catch((cause: unknown) => cause as Error)
+      expect(failure.message).toContain(`The plan recovery file ${file} ${problem}`)
+      expect(failure.message).toContain(blocked)
+      expect(failure.message).not.toMatch(/delegation|Session model selections/)
+      // The reason is in the text once; no cause repeats it.
+      expect(failure.cause).toBeUndefined()
+    }
+    const unreadable = await storage(PLAN_MAINS_FILE, undefined)
+    const failure = await plans().ready().catch((cause: unknown) => cause as Error)
+    expect(failure.message.startsWith(`Cannot read the plan recovery file ${unreadable}: EISDIR`), failure.message).toBe(true)
+    expect(failure.message).toContain(blocked)
+  })
+  it('loads a plan recovery file again once it is fixed or removed, and keeps nothing of a file it refused', async () => {
+    const file = await storage(PLAN_MAINS_FILE, JSON.stringify({ s1: { provider: 'droid', model: 'sonnet' }, s2: { model: 5 } }))
+    const store = plans()
+    await expect(store.ready()).rejects.toThrow('holds an invalid saved model for session s2')
+    expect(store.get('s1')).toBeUndefined()
+    await expect(store.set('s3', { provider: 'p', model: 'm' })).rejects.toThrow('holds an invalid saved model for session s2')
+    await writeFile(file, JSON.stringify({ s2: { provider: 'step', model: 'fixed' } }))
+    await store.ready()
+    expect(store.snapshot()).toEqual({ s2: { provider: 'step', model: 'fixed' } })
+    const removed = plans()
+    await writeFile(file, '{corrupt'); await expect(removed.ready()).rejects.toThrow('is not valid JSON')
+    await rm(file); await removed.ready()
+    expect(removed.snapshot()).toEqual({})
+    // The store writes only once it has loaded.
+    await removed.set('s1', { provider: 'p', model: 'm' })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ s1: { provider: 'p', model: 'm' } })
+  })
+  it('keeps the subagent selections wording, and their load failure, as before', async () => {
+    const file = await storage('session-overrides.json', '{corrupt')
+    const store = new SessionOverrideStore()
+    const failure = await store.ready().catch((cause: unknown) => cause as Error)
+    expect(failure.message).toBe('Session model selections are corrupt; delegation is blocked')
+    expect(failure.cause).toBeInstanceOf(SyntaxError)
+    await writeFile(file, '{}')
+    await expect(store.ready()).rejects.toThrow('Session model selections are corrupt; delegation is blocked')
+    await writeFile(file, '[]')
+    await expect(new SessionOverrideStore().ready()).rejects.toThrow(/^Invalid session model selections$/)
+    await rm(file); await mkdir(file)
+    await expect(new SessionOverrideStore().ready()).rejects.toMatchObject({ code: 'EISDIR' })
   })
 })
